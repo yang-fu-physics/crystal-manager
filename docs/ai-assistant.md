@@ -20,6 +20,38 @@ AI_CHAT_MODEL = "gpt-4o"
 
 使用聊天会把当前会话的近期对话、当前选中的已保存样品及工具读取到的样品字段发送给所配置的模型服务。请求解读图片时，还会发送被读取的图片内容；普通文字查询不自动发送图片。不会发送未保存的表单草稿、非图片附件内容、本地文件路径或确认 / 撤销凭据。
 
+## 外部程序只读访问
+
+外部 AI 或脚本可用独立的 `READ_ONLY_API_TOKEN` 直接查询样品。先生成随机令牌，将输出填入服务器的 `config.py`，再重启 Python 进程。
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+```python
+READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
+```
+
+默认空值或旧配置缺少此项时，令牌访问关闭。更换令牌并重启后，旧令牌失效；设为空字符串并重启可关闭。
+
+| 方法与路径 | 返回内容 |
+| --- | --- |
+| `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法和备注；省略 `q` 列出全部 |
+| `GET /api/samples/<编号>` | 样品详情，包含中英文结果、生长流程、方法、实际产物、比例、质量及附件记录 |
+
+这两个接口也接受 `HEAD`。令牌权限仅覆盖上述检索和详情接口，其他路径及写入方法返回 `403`，包括聊天、确认、撤销、导出和附件下载。令牌无效或功能关闭时返回 `401`。带有 `Authorization` 的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
+
+把 `CRYSTAL_READ_TOKEN` 环境变量设为生成的令牌，将示例域名替换为服务器的 HTTPS 地址。每次请求在 `Authorization` 请求头中发送令牌。
+
+```bash
+curl --get 'https://your-domain.example/api/samples' \
+  --data-urlencode 'q=NbRhTe4' \
+  -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+
+curl 'https://your-domain.example/api/samples/H041' \
+  -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+```
+
 ## 上传与解读图片
 
 点击聊天框的“添加图片”可多选图片，也可将剪贴板图片粘贴到输入框。发送前显示缩略图 / 文件名，可单独移除；只发图片时默认请求解读。手机和平板同样可从系统图片选择器添加。失败后保留输入和待发送图片，便于重试。
