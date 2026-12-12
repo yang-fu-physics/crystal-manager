@@ -3,6 +3,7 @@
 
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import hashlib
 import json
 import logging
 import os
@@ -85,6 +86,31 @@ def _copy_database(source, destination):
                 src.backup(dst)
 
 
+def _sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _check_attachments(database, files):
+    """快照引用的每个样品附件和聊天图片都必须存在于该时间点的文件清单中。"""
+    root = Path(config.UPLOAD_FOLDER).resolve()
+    with closing(sqlite3.connect(database)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("photos", "edx_images", "xrd_images", "data_files", "other_files"):
+            if table in tables:
+                for (path,) in conn.execute(f"SELECT filepath FROM {table}"):
+                    relative = Path(path).resolve().relative_to(root).as_posix()
+                    if relative not in files:
+                        raise ValueError(f"备份缺少样品附件: {relative}")
+        if "chat_images" in tables:
+            for (image_id,) in conn.execute("SELECT id FROM chat_images"):
+                if f"_chat_images/{image_id}.jpg" not in files:
+                    raise ValueError(f"备份缺少聊天图片: {image_id}")
+
+
 def _backup_files(destination, previous):
     current, copied = {}, []
     added = updated = 0
@@ -131,6 +157,7 @@ def _write_full_backup():
                     stat = source.stat()
                     files[relative] = {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
                     output.write(source, "uploads/" + relative)
+            _check_attachments(database, files)
             output.writestr("backup_info.json", json.dumps({
                 "format_version": 2, "kind": "full", "timestamp": timestamp, "files": files,
             }, ensure_ascii=False))
@@ -162,7 +189,9 @@ def run_backup():
         with tempfile.TemporaryDirectory(prefix=".incremental-", dir=config.BACKUP_FOLDER) as temporary:
             _copy_database(config.DATABASE_PATH, Path(temporary, "db.sqlite"))
             files, copied, deleted, added, updated = _backup_files(temporary, manifest["files"])
+            _check_attachments(Path(temporary, "db.sqlite"), files)
             info = {
+                "sha256": {name: _sha256(Path(temporary, "files", name)) for name in copied},
                 "format_version": 2, "kind": "incremental", "timestamp": timestamp,
                 "base_full": manifest["base_full"], "previous_incremental": manifest["last_incremental"],
                 "db_size_bytes": Path(temporary, "db.sqlite").stat().st_size,
@@ -311,11 +340,17 @@ def restore_backup(timestamp=None, target_upload_dir=None, target_db_path=None, 
                     target = _relative_path(staged_uploads, relative)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source, target)
+                    if "sha256" in info and info["sha256"].get(relative) != _sha256(target):
+                        raise ValueError(f"增量附件 SHA-256 校验失败: {relative}")
                 shutil.copy2(Path(config.BACKUP_FOLDER, value, "db.sqlite"), staged_db)
             with closing(sqlite3.connect(staged_db)) as connection:
                 if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise ValueError("备份数据库完整性检查失败")
                 connection.execute("SELECT 1 FROM samples LIMIT 0")
+            _check_attachments(staged_db, {
+                file.relative_to(staged_uploads).as_posix()
+                for file in staged_uploads.rglob("*") if file.is_file()
+            })
             # 临时目录与 uploads 同卷；保留原目录，数据库恢复失败时还原文件。
             old_uploads = Path(temporary, "previous-uploads")
             had_uploads = uploads.exists()
