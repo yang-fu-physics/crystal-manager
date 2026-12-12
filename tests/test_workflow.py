@@ -1,0 +1,127 @@
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+import ai_chat
+import chat_history
+import models
+import todo_integration
+from conftest import test_config
+from test_ai_chat import install_ai, propose
+
+
+def test_stale_edit_after_ai_confirmation_cannot_overwrite_or_rename(client, install_ai):
+    url = '/api/samples/TEST-001'
+    models.create_sample({'id': 'TEST-001', 'growth_process': 'old'})
+    draft = client.get(url)
+    proposal, _ = propose(client, install_ai, {'growth_process': 'new'})
+    assert client.post('/api/chat/confirm', json={'token': proposal['token']}).status_code == 200
+    for key in ('TEST-001', 'NEW'):
+        response = client.put(url, json={**draft.json, 'id': key, 'notes': 'my draft'},
+                              headers={'If-Match': draft.headers['ETag']})
+        assert response.status_code == 409
+    current = client.get(url)
+    assert current.json['growth_process'] == 'new'
+    saved = client.put(url, json={**current.json, 'notes': 'merged'}, headers={'If-Match': current.headers['ETag']})
+    assert saved.status_code == 200
+    assert saved.headers['ETag'] == client.get(url).headers['ETag'] != current.headers['ETag']
+
+
+@pytest.mark.parametrize('route,filename,flag', [
+    ('xrd', 'file.png', 'has_xrd'), ('edx', 'file.png', 'has_edx'), ('otherfiles', 'report.PDF', 'has_pdf'),
+])
+def test_attachment_changes_only_its_flag(client, route, filename, flag):
+    models.create_sample({'id': 'A', 'notes': 'saved'})
+    image = BytesIO()
+    Image.new('RGB', (10, 10)).save(image, format='PNG')
+    image.seek(0)
+    assert client.post('/api/samples/A/' + route, data={'file': (image, filename)}).status_code == 201
+    record = models.get_sample('A')
+    assert record[flag] == 1
+    assert record['notes'] == 'saved'
+
+
+def test_legacy_shared_directory_survives_rename_and_deletion(client):
+    root = Path(test_config.UPLOAD_FOLDER, 'H041_A', 'data')
+    root.mkdir(parents=True)
+    for key in ('H041 A', 'H041_A'):
+        models.create_sample({'id': key})
+        file = root / (key + '.dat')
+        file.write_bytes(key.encode())
+        models.add_data_file(key, file.name, str(file))
+    assert models.get_sample_subfolder('H041 A', 'data') != models.get_sample_subfolder('H041_A', 'data')
+    assert client.put('/api/samples/H041 A', json={'id': 'B'}).status_code == 200
+    assert Path(models.get_sample('B')['data_files'][0]['filepath']).is_file()
+    assert client.delete('/api/samples/B').status_code == 200
+    assert not (root / 'H041 A.dat').exists()
+    assert file.read_bytes() == b'H041_A'
+
+
+def test_confirmation_failure_rolls_back_sample_and_card(client, install_ai, monkeypatch):
+    proposal, _ = propose(client, install_ai, {'notes': 'created'}, operation='create')
+
+    def fail(*args):
+        raise OSError('interrupted before receipt')
+
+    with monkeypatch.context() as m:
+        m.setattr(ai_chat, 'undo_token', fail)
+        assert client.post('/api/chat/confirm', json={'token': proposal['token']}).status_code == 500
+    assert models.get_sample('TEST-001') is None
+    assert chat_history.get_action(proposal['token'])['state'] == 'pending'
+    assert client.post('/api/chat/confirm', json={'token': proposal['token']}).status_code == 201
+
+
+def test_undo_failure_rolls_back_delete_and_card(client, install_ai, monkeypatch):
+    proposal, _ = propose(client, install_ai, {'notes': 'created'}, operation='create')
+    saved = client.post('/api/chat/confirm', json={'token': proposal['token']}).json
+    transition = chat_history.transition
+
+    def interrupt(message, expected, state, **kwargs):
+        if state == 'undone':
+            raise OSError('interrupted after deletion')
+        return transition(message, expected, state, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(chat_history, 'transition', interrupt)
+        assert client.post('/api/chat/undo', json={'token': saved['undo_token']}).status_code == 500
+    assert models.get_sample('TEST-001')['notes'] == 'created'
+    assert chat_history.get_action(proposal['token'])['state'] == 'saved'
+    assert client.post('/api/chat/undo', json={'token': saved['undo_token']}).status_code == 200
+
+
+@pytest.mark.parametrize('state', ['confirming', 'undoing'])
+def test_recover_interrupted_legacy_conversation_without_replaying(client, install_ai, state):
+    proposal, _ = propose(client, install_ai, {'notes': 'created'}, operation='create')
+    message = chat_history.get_action(proposal['token'])
+    chat_history.transition(message, 'pending', state)
+    models.init_db()
+    assert models.get_sample('TEST-001') is None
+    conversation = chat_history.get_conversation(message['conversation_id'])
+    assert conversation['messages'][-1]['state'] == 'failed'
+    assert client.delete('/api/chat/conversations/' + conversation['id'],
+                         json={'revision': conversation['revision']}).status_code == 200
+
+
+def test_reusing_sample_id_does_not_inherit_task_even_during_sync(client, monkeypatch):
+    from unittest.mock import Mock
+
+    models.create_sample({'id': 'A', 'status': 3})
+    models.upsert_todo_task('A', 'old-task', '2026-01-01')
+    monkeypatch.setattr(todo_integration, 'is_connected', lambda: True)
+    monkeypatch.setattr(todo_integration, 'get_access_token', lambda: 'token')
+    monkeypatch.setattr(todo_integration, '_get_default_task_list_id', lambda token: 'list')
+
+    def complete_old_task(*args, **kwargs):
+        assert client.delete('/api/samples/A').status_code == 200
+        assert models.get_todo_task('A') is None
+        models.create_sample({'id': 'A', 'status': 3})
+        response = Mock(status_code=200)
+        response.json.return_value = {'status': 'completed'}
+        return response
+
+    monkeypatch.setattr(todo_integration.http_requests, 'get', complete_old_task)
+    assert todo_integration.sync_growing_tasks(models) == []
+    assert models.get_sample('A')['is_successful'] == 3
+    assert models.get_todo_task('A') is None

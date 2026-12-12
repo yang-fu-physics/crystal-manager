@@ -346,3 +346,35 @@ def test_restore_cli_previews_chain_and_preserves_cancelled_targets(backup_store
     assert full.name in output and incremental.name in output
     assert '请先停止应用' in output and '已取消' in output
     assert Path(test_config.DATABASE_PATH).read_bytes() == before
+
+
+@pytest.mark.parametrize('kind', ['full', 'incremental'])
+def test_deletion_during_snapshot_cannot_publish_dangling_attachment(backup_store, upload, monkeypatch, kind):
+    models.create_sample({'id': 'A'})
+    file = upload('A/data/a.dat', b'1234')
+    attachment = models.add_data_file('A', file.name, str(file))
+    backup.run_full_backup()
+    before = Path(backup.MANIFEST_PATH).read_bytes()
+    copy = backup._copy_database
+
+    def delete_after_snapshot(*args):
+        copy(*args)
+        models.delete_data_file(attachment)
+
+    monkeypatch.setattr(backup, '_copy_database', delete_after_snapshot)
+    with pytest.raises(ValueError, match='a.dat'):
+        (backup.run_full_backup if kind == 'full' else backup.run_backup)()
+    assert Path(backup.MANIFEST_PATH).read_bytes() == before
+    assert len(backup.list_full_backups()) == 1 and not backup.list_backups()
+
+
+@pytest.mark.parametrize('corrupt', [b'', b'abcd'])
+def test_bad_incremental_checksum_preserves_live_data(backup_store, upload, corrupt):
+    backup.run_full_backup()
+    file = upload('a.dat', b'1234')
+    delta = Path(backup.run_backup())
+    (delta / 'files/a.dat').write_bytes(corrupt)
+    file.write_bytes(b'live')
+    with pytest.raises(ValueError, match='SHA-256'):
+        backup.restore_backup()
+    assert file.read_bytes() == b'live'

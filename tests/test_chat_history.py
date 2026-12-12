@@ -108,19 +108,27 @@ def test_history_reload_does_not_extend_proposal_or_undo_expiry(client, install_
 
 def test_two_devices_cannot_confirm_the_same_card_twice(client, app, install_ai, monkeypatch):
     proposal, _ = propose(client, install_ai, {'notes': 'new'}, operation='create')
-    original_create = models.create_sample
-    overlapping_responses = []
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
 
-    def create(data):
+    ready = Barrier(2)
+    get_action = chat_history.get_action
+
+    def simultaneous_read(token):
+        message = get_action(token)
+        ready.wait(timeout=5)
+        return message
+
+    def confirm():
         with app.test_client() as other:
             with other.session_transaction() as session:
                 session['logged_in'] = True
-            overlapping_responses.append(other.post('/api/chat/confirm', json={'token': proposal['token']}).status_code)
-        return original_create(data)
+            return other.post('/api/chat/confirm', json={'token': proposal['token']}).status_code
 
-    monkeypatch.setattr(models, 'create_sample', create)
-    assert client.post('/api/chat/confirm', json={'token': proposal['token']}).status_code == 201
-    assert overlapping_responses == [409]
+    monkeypatch.setattr(chat_history, 'get_action', simultaneous_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(confirm) for _ in range(2)]
+        assert sorted(f.result() for f in results) == [201, 409]
     assert len(models.get_all_samples()) == 1
 
 

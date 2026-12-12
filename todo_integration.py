@@ -275,14 +275,12 @@ def create_or_update_todo(sample_id, sintering_end, db_module, target_product=""
     Returns:
         (success: bool, message: str)
     """
-    if not is_connected():
-        return False, "未连接 Microsoft To Do"
-
-    token = get_access_token()
-    if not token:
-        return False, "Microsoft token 已过期，请重新授权"
-
     try:
+        if not is_connected():
+            return False, "未连接 Microsoft To Do"
+        token = get_access_token()
+        if not token:
+            return False, "Microsoft token 已过期，请重新授权"
         list_id = _get_default_task_list_id(token)
         if not list_id:
             return False, "未找到 To Do 任务列表"
@@ -308,7 +306,7 @@ def create_or_update_todo(sample_id, sintering_end, db_module, target_product=""
 
         return True, "已同步到 Microsoft To Do"
 
-    except Exception as e:
+    except (http_requests.exceptions.RequestException, ValueError) as e:
         logger.error(f"同步 To Do 失败: {e}")
         return False, f"同步失败: {str(e)}"
 
@@ -317,20 +315,20 @@ def remove_sample_todo(sample_id, db_module):
     existing = db_module.get_todo_task(sample_id)
     if existing is None:
         return True, ''
-    if not is_connected():
-        return False, '样品已撤销，但未连接 Microsoft To Do，请手动取消该样品的提醒'
-    token = get_access_token()
-    if not token:
-        return False, '样品已撤销，但 Microsoft token 已过期，请手动取消该样品的提醒'
     try:
+        if not is_connected():
+            return False, '样品已撤销，但未连接 Microsoft To Do，请手动取消该样品的提醒'
+        token = get_access_token()
+        if not token:
+            return False, '样品已撤销，但 Microsoft token 已过期，请手动取消该样品的提醒'
         list_id = _get_default_task_list_id(token)
         if not list_id:
             return False, '样品已撤销，但未找到 To Do 任务列表，请手动取消该样品的提醒'
         delete_todo_task(token, list_id, existing['task_id'])
-    except http_requests.exceptions.RequestException as exc:
+    except (http_requests.exceptions.RequestException, ValueError) as exc:
         logger.error('撤销后取消 To Do 提醒失败: %s', exc)
         return False, f'样品已撤销，但取消 To Do 提醒失败: {exc}'
-    db_module.delete_todo_task(sample_id)
+    db_module.delete_todo_task(sample_id, existing['task_id'])
     return True, '已取消 Microsoft To Do 提醒'
 
 
@@ -362,7 +360,12 @@ def sync_growing_tasks(db_module):
                         task_data = resp.json()
                         if task_data.get("status") == "completed":
                             # 任务已完成，自动更新状态为 4 (生长完成)
-                            conn.execute("UPDATE samples SET is_successful=4 WHERE id=?", (sample_id,))
+                            updated = conn.execute(
+                                """UPDATE samples SET is_successful=4 WHERE id=? AND is_successful=3
+                                   AND EXISTS (SELECT 1 FROM todo_tasks WHERE sample_id=? AND task_id=?)""",
+                                (sample_id, sample_id, task_id))
+                            if not updated.rowcount:
+                                continue
                             newly_completed.append(sample_id)
                             logger.info(f"Sample {sample_id} status auto-updated to 'Done' (4) because To Do task is completed.")
                 except Exception as e:

@@ -175,11 +175,9 @@ def get_action(token, undo=False):
         conn.close()
 
 
-def transition(message, expected, state, *, undo_token=None, outcome=''):
+def transition(message, expected, state, *, undo_token=None, outcome='', conn=None):
     """Atomically claim/finalize a card so two devices cannot apply it twice."""
-    conn = models.get_db()
-    try:
-        conn.execute('BEGIN IMMEDIATE')
+    with models.transaction(conn) as conn:
         updated = conn.execute(
             'UPDATE chat_messages SET state = ?, undo_token = COALESCE(?, undo_token), '
             'undo_expires = CASE WHEN ? IS NOT NULL THEN ? ELSE undo_expires END, outcome = ? '
@@ -192,7 +190,12 @@ def transition(message, expected, state, *, undo_token=None, outcome=''):
                      (updated_at, message['conversation_id']))
         revision = conn.execute('SELECT revision FROM chat_conversations WHERE id = ?',
                                 (message['conversation_id'],)).fetchone()['revision']
-        conn.commit()
         return {'revision': revision, 'updated_at': updated_at}
-    finally:
-        conn.close()
+
+
+def record_outcome(message, state, outcome):
+    # 同步在提交后执行，较晚返回的提醒结果不能覆盖撤销后的卡片。
+    if outcome:
+        with models.transaction() as conn:
+            conn.execute('UPDATE chat_messages SET outcome=? WHERE id=? AND state=?',
+                         (outcome, message['id'], state))
