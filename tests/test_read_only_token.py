@@ -1,0 +1,177 @@
+import re
+from pathlib import Path
+
+import pytest
+
+import models
+from conftest import test_config
+
+
+@pytest.fixture
+def read_headers(monkeypatch):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', 'sample-read-test-token', raising=False)
+    return {'Authorization': 'Bearer sample-read-test-token'}
+
+
+def test_token_searches_and_reads_saved_results_without_logging_in(app, read_headers):
+    saved = models.create_sample({
+        'id': 'READ-001', 'target_product': 'FeSe', 'actual_product': 'FeSe + Fe',
+        'growth_method': 'CVT', 'growth_process': '900 度退火', 'growth_process_en': 'Anneal at 900 C',
+        'results': '检测到少量杂相', 'results_en': 'Minor impurity phase detected',
+        'element_ratios': [{'element': 'Fe', 'ratio': 1, 'is_reference': True},
+                           {'element': 'Se', 'ratio': 1}],
+    })
+    models.create_sample({'id': 'OTHER', 'target_product': 'NbRhTe4'})
+    with app.test_client() as reader:
+        response = reader.get('/api/samples', query_string={'q': '杂相'}, headers=read_headers)
+        assert response.status_code == 200
+        assert [sample['id'] for sample in response.get_json()] == ['READ-001']
+        assert 'Set-Cookie' not in response.headers
+        detail = reader.get('/api/samples/READ-001', headers=read_headers)
+        assert detail.status_code == 200
+        assert detail.get_json() == saved
+        assert 'no-store' in detail.headers['Cache-Control']
+        assert 'Set-Cookie' not in detail.headers
+        for path in ('/api/samples', '/api/samples/READ-001'):
+            assert reader.head(path, headers=read_headers).status_code == 200
+        assert reader.get('/api/samples').status_code == 401
+        assert reader.get('/api/samples/READ-001', query_string={'token': 'sample-read-test-token'}).status_code == 401
+        assert reader.get('/api/samples/MISSING', headers=read_headers).status_code == 404
+
+
+@pytest.mark.parametrize('logged_in', [False, True])
+def test_token_cannot_access_other_routes_or_methods(app, read_headers, logged_in):
+    saved = models.create_sample({'id': '1', 'notes': 'keep sample'})
+    with app.test_client() as reader:
+        if logged_in:
+            with reader.session_transaction() as login:
+                login['logged_in'] = True
+        for rule in app.url_map.iter_rules():
+            path = re.sub(r'<[^>]+>', '1', rule.rule)
+            methods = rule.methods
+            if rule.endpoint in ('list_samples', 'get_sample'):
+                methods = methods - {'GET', 'HEAD'}
+            for method in methods:
+                response = reader.open(path, method=method, headers=read_headers, json={})
+                assert response.status_code == 403, (method, path, response.get_data(as_text=True))
+        assert models.get_sample('1') == saved
+        assert reader.get('/api/missing', headers=read_headers).status_code == 403
+
+
+@pytest.mark.parametrize('logged_in', [False, True])
+def test_token_attachment_metadata_excludes_paths(app, read_headers, logged_in):
+    models.create_sample({'id': 'ATTACHED', 'results': 'saved results'})
+    attachments = (
+        ('photos', models.add_photo), ('edx_images', models.add_edx_image),
+        ('xrd_images', models.add_xrd_image), ('data_files', models.add_data_file),
+        ('other_files', models.add_other_file),
+    )
+    for collection, add_attachment in attachments:
+        filename = collection + '.dat'
+        filepath = Path(test_config.UPLOAD_FOLDER, 'ATTACHED', collection, filename)
+        filepath.parent.mkdir(parents=True)
+        filepath.write_bytes(b'attachment contents')
+        attachment_id = add_attachment('ATTACHED', filename, str(filepath))
+        if collection == 'edx_images':
+            models.update_edx_recognized_data(attachment_id, {'Fe': 50, 'Se': 50})
+    saved = models.get_sample('ATTACHED')
+    with app.test_client() as reader:
+        if logged_in:
+            with reader.session_transaction() as login:
+                login['logged_in'] = True
+        detail = reader.get('/api/samples/ATTACHED', headers=read_headers)
+        assert detail.status_code == 200
+        external = detail.get_json()
+        for collection, _ in attachments:
+            assert external[collection] == [
+                {key: value for key, value in attachment.items() if key != 'filepath'}
+                for attachment in saved[collection]
+            ]
+        assert external['results'] == saved['results']
+        if logged_in:
+            assert reader.get('/api/samples/ATTACHED').get_json() == saved
+            assert reader.get('/uploads/ATTACHED/photos/photos.dat').data == b'attachment contents'
+        assert reader.get('/uploads/ATTACHED/photos/photos.dat', headers=read_headers).status_code == 403
+    assert models.get_sample('ATTACHED') == saved
+
+
+@pytest.mark.parametrize('header', ['Bearer', 'Bearer wrong', 'Bearer\twrong', ' bearer wrong',
+                                   'Bearer sample-read-test-token-extra', 'Bearer 令牌',
+                                   'Bearer token=value'])
+@pytest.mark.parametrize('logged_in', [False, True])
+def test_invalid_authorization_is_rejected_even_with_a_login(app, read_headers, header, logged_in):
+    with app.test_client() as reader:
+        if logged_in:
+            with reader.session_transaction() as login:
+                login['logged_in'] = True
+        for method in ('GET', 'POST'):
+            response = reader.open('/api/samples', method=method, headers={'Authorization': header},
+                                   json={'id': 'DENIED'})
+            assert response.status_code == 401
+            assert response.headers['WWW-Authenticate'] == 'Bearer'
+            assert 'sample-read-test-token' not in response.get_data(as_text=True)
+        assert models.get_sample('DENIED') is None
+
+
+@pytest.mark.parametrize('configured', [False, True])
+@pytest.mark.parametrize('logged_in', [False, True])
+def test_missing_or_empty_configuration_disables_tokens(app, monkeypatch, configured, logged_in):
+    if configured:
+        monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', '', raising=False)
+    else:
+        monkeypatch.delattr(test_config, 'READ_ONLY_API_TOKEN', raising=False)
+    with app.test_client() as reader:
+        if logged_in:
+            with reader.session_transaction() as login:
+                login['logged_in'] = True
+        for method in ('GET', 'POST'):
+            response = reader.open('/api/samples', method=method,
+                                   headers={'Authorization': 'Bearer sample-read-test-token'}, json={'id': 'DENIED'})
+            assert response.status_code == 401
+        assert models.get_sample('DENIED') is None
+
+
+@pytest.mark.parametrize('token', [42, True, ['invalid']])
+def test_invalid_configuration_rejects_bearer_with_a_login(client, monkeypatch, token):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', token, raising=False)
+    for method in ('GET', 'POST'):
+        response = client.open('/api/samples', method=method,
+                               headers={'Authorization': 'Bearer sample-read-test-token'}, json={'id': 'DENIED'})
+        assert response.status_code == 401
+    assert models.get_sample('DENIED') is None
+
+
+@pytest.mark.parametrize('token', ['', 'configured-read-token'])
+@pytest.mark.parametrize('header', ['Basic eDp4', 'Basic malformed', 'Digest realm=test', ''])
+def test_non_bearer_authorization_preserves_proxy_login(app, monkeypatch, token, header):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', token, raising=False)
+    headers = {'Authorization': header}
+    with app.test_client() as operator:
+        assert operator.get('/login', headers=headers).status_code == 200
+        assert operator.get('/static/css/chat.css', headers=headers).status_code == 200
+        assert operator.get('/api/samples', headers=headers).status_code == 401
+        assert operator.post('/api/login', headers=headers,
+                             json={'password': test_config.LOGIN_PASSWORD}).status_code == 200
+        assert operator.get('/api/samples', headers=headers).status_code == 200
+        assert operator.post('/api/samples', headers=headers, json={'id': 'PROXY-SAMPLE'}).status_code == 201
+
+
+def test_token_rotation_revokes_old_access(app, read_headers, monkeypatch):
+    with app.test_client() as reader:
+        assert reader.get('/api/samples', headers=read_headers).status_code == 200
+        monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', 'replacement-read-token')
+        assert reader.get('/api/samples', headers=read_headers).status_code == 401
+        new_headers = {'Authorization': 'bearer replacement-read-token'}
+        assert reader.get('/api/samples', headers=new_headers).status_code == 200
+        monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', '')
+        assert reader.get('/api/samples', headers=new_headers).status_code == 401
+
+
+def test_password_login_keeps_existing_permissions(app, read_headers):
+    with app.test_client() as operator:
+        login = operator.post('/api/login', json={'password': test_config.LOGIN_PASSWORD})
+        assert login.status_code == 200
+        assert operator.get('/api/samples').status_code == 200
+        assert operator.post('/api/samples', json={'id': 'LOGIN-SAMPLE'}).status_code == 201
+        assert operator.put('/api/samples/LOGIN-SAMPLE', json={'id': 'LOGIN-SAMPLE', 'notes': 'edited'}).status_code == 200
+        assert operator.delete('/api/samples/LOGIN-SAMPLE').status_code == 200

@@ -20,6 +20,40 @@ AI_CHAT_MODEL = "gpt-4o"
 
 使用聊天会把当前会话的近期对话、当前选中的已保存样品及工具读取到的样品字段发送给所配置的模型服务。请求解读图片时，还会发送被读取的图片内容；普通文字查询不自动发送图片。不会发送未保存的表单草稿、非图片附件内容、本地文件路径或确认 / 撤销凭据。
 
+## 外部程序只读访问
+
+外部 AI 或脚本可用独立的 `READ_ONLY_API_TOKEN` 直接查询样品。使用以下命令生成随机令牌，将输出作为字符串填入服务器的 `config.py`，再重启 Python 进程。
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+```python
+READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
+```
+
+默认空值或旧配置缺少此项时，令牌访问关闭。更换令牌并重启后，旧令牌失效；设为空字符串并重启可关闭。
+
+| 方法与路径 | 返回内容 |
+| --- | --- |
+| `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法和备注；省略 `q` 列出全部 |
+| `GET /api/samples/<编号>` | 样品详情，包含中英文结果、生长流程、方法、实际产物、比例、质量及附件元数据；各附件记录仅移除 `filepath` 字段 |
+
+这两个接口也接受 `HEAD`。令牌权限仅覆盖上述检索和详情接口，其他路径及写入方法返回 `403`，包括聊天、确认、撤销、导出和附件下载。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
+
+`Basic` 等其他认证 scheme 沿用网页的密码登录与 Cookie 验证，兼容前置 HTTP Basic Auth 反向代理透传的 `Authorization` 头。反向代理负责验证 Basic 凭据，样品 API 仍需网页登录。只读响应中的附件元数据包含 ID、文件名、上传时间、EDX 识别数据和排序等字段。
+
+把 `CRYSTAL_READ_TOKEN` 环境变量设为生成的令牌，将示例域名替换为服务器的 HTTPS 地址。每次请求在 `Authorization` 请求头中发送令牌。
+
+```bash
+curl --get 'https://your-domain.example/api/samples' \
+  --data-urlencode 'q=NbRhTe4' \
+  -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+
+curl 'https://your-domain.example/api/samples/H041' \
+  -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+```
+
 ## 上传与解读图片
 
 点击聊天框的“添加图片”可多选图片，也可将剪贴板图片粘贴到输入框。发送前显示缩略图 / 文件名，可单独移除；只发图片时默认请求解读。手机和平板同样可从系统图片选择器添加。失败后保留输入和待发送图片，便于重试。
@@ -131,5 +165,7 @@ pytest
 `tests/test_chat_uploads.py` 覆盖直接上传、首轮图像输入、格式转换与边界、跨设备图片历史、后续追问及会话范围、失败 / 并发回滚、逐次确认，以及完整备份加增量恢复聊天图片。
 
 `tests/test_chat_delete.py` 覆盖共享删除、消息与图片清理、样品及其他会话保留、操作凭据失效、版本和处理中状态校验、迟到请求不恢复已删除会话，以及完整备份加增量对删除状态的恢复。
+
+`tests/test_read_only_token.py` 覆盖样品检索与详情、五类附件路径剔除与元数据保留、全路由只读限权、有效或无效 Bearer 与 Cookie 混用时的写入限制、Basic 反代登录、默认关闭、配置类型错误，以及令牌更换与关闭。
 
 `tests/test_ai_chat.py`、`tests/test_ai_batch.py`、`tests/test_ai_images.py` 和 `tests/test_chat_history.py` 覆盖单个及批量方案、文字检索与分页、多编号读取、保存图片读取及来源记录、图像格式与边界限制、读图后逐次确认、局部更新、时间和质量计算、过期 / 篡改 / 重复操作、并发修改、撤销、附件保护、To Do 提醒、持久历史、跨设备续聊、卡片恢复、版本冲突和上下文边界。运行测试时使用独立临时数据库，不依赖真实模型或个人配置。

@@ -12,7 +12,8 @@ from pathlib import Path
 from io import BytesIO, StringIO
 from datetime import datetime
 from contextlib import closing
-from flask import Flask, Response, request, jsonify, render_template, send_from_directory, send_file, session, redirect, url_for, stream_with_context
+from secrets import compare_digest
+from flask import Flask, Response, g, request, jsonify, render_template, send_from_directory, send_file, session, redirect, url_for, stream_with_context
 from werkzeug.exceptions import BadRequest, Conflict, HTTPException
 from functools import wraps
 from PIL import Image
@@ -65,6 +66,16 @@ def handle_exception(e):
 @app.before_request
 def check_login():
     """所有请求前检查登录状态，白名单除外"""
+    authorization = request.headers.get('Authorization', '').split(None, 1)
+    if authorization and authorization[0].lower() == 'bearer':
+        read_token = getattr(config, 'READ_ONLY_API_TOKEN', '')
+        if (not isinstance(read_token, str) or not read_token or len(authorization) != 2
+                or not compare_digest(authorization[1].encode('utf-8'), read_token.encode('utf-8'))):
+            return jsonify(error='只读令牌无效或未启用'), 401, {'WWW-Authenticate': 'Bearer'}
+        if request.method not in ('GET', 'HEAD') or request.endpoint not in ('list_samples', 'get_sample'):
+            return jsonify(error='只读令牌仅允许检索和读取样品'), 403
+        g.read_only_token = True
+        return
     allowed = ['login_page', 'do_login', 'static', 'auth_microsoft', 'auth_callback']
     if request.endpoint in allowed:
         return
@@ -265,6 +276,10 @@ def get_sample(sample_id):
     sample = models.get_sample(sample_id)
     if not sample:
         return jsonify({'error': '样品不存在'}), 404
+    if g.get('read_only_token'):
+        for collection in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
+            for attachment in sample[collection]:
+                attachment.pop('filepath')
     response = jsonify(sample)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
