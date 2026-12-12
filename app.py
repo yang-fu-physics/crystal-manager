@@ -232,10 +232,7 @@ def reorder_samples():
 
 @app.route('/api/samples', methods=['POST'])
 def create_sample():
-    return _create_sample(request.get_json())
-
-
-def _create_sample(data):
+    data = request.get_json()
     if not data or not data.get('id'):
         return jsonify({'error': '样品编号不能为空'}), 400
 
@@ -252,22 +249,8 @@ def _create_sample(data):
     if sample is None:
         return jsonify({'error': '创建失败：未找到刚创建的样品数据'}), 500
 
-    # 新建样品时如果有结束时间，也同步到 To Do
-    todo_synced = False
-    todo_msg = ''
-    sintering_end = data.get('sintering_end', '')
-    if sintering_end:
-        try:
-            ok, msg = todo_integration.create_or_update_todo(data['id'], sintering_end, models, data.get('target_product', ''))
-            todo_synced = ok
-            todo_msg = msg
-        except Exception as e:
-            app.logger.error(f'同步 To Do 失败: {e}')
-            todo_msg = str(e)
-
-    result = dict(sample) if isinstance(sample, dict) else sample
-    result['todo_synced'] = todo_synced
-    result['todo_msg'] = todo_msg
+    result = dict(sample)
+    _sync_todo(result, None)
     response = jsonify(result)
     response.set_etag(ai_chat.fingerprint(sample))
     return response, 201
@@ -290,10 +273,8 @@ def get_sample(sample_id):
 
 @app.route('/api/samples/<sample_id>', methods=['PUT'])
 def update_sample(sample_id):
-    return _update_sample(sample_id, request.get_json())
-
-
-def _update_sample(sample_id, data, expected_sample=None):
+    data = request.get_json()
+    expected_sample = None
     if not data:
         return jsonify({'error': '无效数据'}), 400
 
@@ -325,9 +306,6 @@ def _update_sample(sample_id, data, expected_sample=None):
         if check:
             return jsonify({'error': f'样品编号 {new_id} 已存在'}), 409
 
-    # 记录旧的 sintering_end 用于后续比较
-    old_sintering_end = existing.get('sintering_end', '')
-
     try:
         sample = models.update_sample(sample_id, data, expected_sample=expected_sample)
     except models.SampleChangedError as exc:
@@ -335,25 +313,19 @@ def _update_sample(sample_id, data, expected_sample=None):
     if sample is None:
         return jsonify({'error': '更新失败：未能获取更新后的样品数据'}), 500
 
-    # 同步 Microsoft To Do（仅当结束时间有变化时）
-    todo_synced = False
-    todo_msg = ''
-    new_sintering_end = data.get('sintering_end', '')
-    if new_sintering_end and new_sintering_end != old_sintering_end:
-        try:
-            ok, msg = todo_integration.create_or_update_todo(new_id, new_sintering_end, models, data.get('target_product', ''))
-            todo_synced = ok
-            todo_msg = msg
-        except Exception as e:
-            app.logger.error(f'同步 To Do 失败: {e}')
-            todo_msg = str(e)
-
-    result = dict(sample) if isinstance(sample, dict) else sample
-    result['todo_synced'] = todo_synced
-    result['todo_msg'] = todo_msg
+    result = dict(sample)
+    _sync_todo(result, existing)
     response = jsonify(result)
     response.set_etag(ai_chat.fingerprint(sample))
     return response
+
+
+def _sync_todo(result, before):
+    result['todo_synced'], result['todo_msg'] = False, ''
+    end = result['sintering_end']
+    if end and (not before or end != before['sintering_end']):
+        result['todo_synced'], result['todo_msg'] = todo_integration.create_or_update_todo(
+            result['id'], end, models, result['target_product'])
 
 
 @app.route('/api/chat/conversations', methods=['GET', 'POST'])
@@ -480,23 +452,24 @@ def confirm_sample_chat():
     message = chat_history.get_action(data.get('token'))
     if message['state'] != 'pending':
         raise Conflict('方案已处理或被后续消息替代')
-    proposal, current = ai_chat.confirmed_change(data.get('token'), message['conversation_id'])
-    chat_history.transition(message, 'pending', 'confirming')
-    values = {'id': proposal['sample_id'], **proposal['changes']}
-    if proposal['operation'] == 'create':
-        response = app.make_response(_create_sample(values))
-    else:
-        response = app.make_response(_update_sample(
-            proposal['sample_id'], {**ai_chat.sample_record(current), **values}, expected_sample=current))
-    if response.status_code >= 400:
-        chat_history.transition(message, 'confirming', 'failed', outcome=response.get_json()['error'])
-        return response
-    result = response.get_json()
-    result['undo_token'] = ai_chat.undo_token(current, result, message['conversation_id'])
-    result['conversation_version'] = chat_history.transition(
-        message, 'confirming', 'saved', undo_token=result['undo_token'], outcome=result['todo_msg'])
-    result['conversation_id'] = message['conversation_id']
-    return jsonify(result), response.status_code
+    conversation_id = message['conversation_id']
+    with models.transaction() as conn:
+        chat_history.transition(message, 'pending', 'confirming', conn=conn)
+        proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id)
+        values = {'id': proposal['sample_id'], **proposal['changes']}
+        creating = proposal['operation'] == 'create'
+        if creating:
+            result = models.create_sample(values, conn=conn)
+        else:
+            result = models.update_sample(proposal['sample_id'], {**ai_chat.sample_record(current), **values},
+                                          expected_sample=current, conn=conn)
+        result['undo_token'] = ai_chat.undo_token(current, result, conversation_id)
+        result['conversation_version'] = chat_history.transition(
+            message, 'confirming', 'saved', undo_token=result['undo_token'], conn=conn)
+    result['conversation_id'] = conversation_id
+    _sync_todo(result, current)
+    chat_history.record_outcome(message, 'saved', result['todo_msg'])
+    return jsonify(result), 201 if creating else 200
 
 
 @app.route('/api/chat/undo', methods=['POST'])
@@ -507,27 +480,27 @@ def undo_sample_chat():
     message = chat_history.get_action(data.get('token'), undo=True)
     if message['state'] != 'saved':
         raise Conflict('这次保存已撤销或正在处理')
-    receipt, current = ai_chat.confirmed_undo(data.get('token'), message['conversation_id'])
-    chat_history.transition(message, 'saved', 'undoing')
-    if receipt['before'] is None:
-        try:
-            models.delete_sample(receipt['sample_id'], expected_sample=current)
-        except models.SampleChangedError as exc:
-            chat_history.transition(message, 'undoing', 'failed', outcome=str(exc))
-            return jsonify({'error': str(exc)}), 409
-        result = {'deleted': True, 'sample_id': receipt['sample_id']}
+    conversation_id = message['conversation_id']
+    try:
+        with models.transaction() as conn:
+            chat_history.transition(message, 'saved', 'undoing', conn=conn)
+            receipt, current = ai_chat.confirmed_undo(data.get('token'), conversation_id)
+            before = receipt['before']
+            sample_id = receipt['sample_id']
+            if before is None:
+                models.delete_sample(sample_id, expected_sample=current, conn=conn)
+                result = {'deleted': True, 'sample_id': sample_id}
+            else:
+                result = models.update_sample(sample_id, before, expected_sample=current, conn=conn)
+            result['conversation_version'] = chat_history.transition(message, 'undoing', 'undone', conn=conn)
+    except models.SampleChangedError as exc:
+        raise Conflict(str(exc)) from exc
+    if before is None or (not before['sintering_end'] and current['sintering_end']):
+        result['todo_synced'], result['todo_msg'] = todo_integration.remove_sample_todo(sample_id, models)
     else:
-        response = app.make_response(_update_sample(
-            receipt['sample_id'], receipt['before'], expected_sample=current))
-        if response.status_code >= 400:
-            chat_history.transition(message, 'undoing', 'failed', outcome=response.get_json()['error'])
-            return response
-        result = response.get_json()
-    if receipt['before'] is None or (not receipt['before']['sintering_end'] and current['sintering_end']):
-        result['todo_synced'], result['todo_msg'] = todo_integration.remove_sample_todo(receipt['sample_id'], models)
-    result['conversation_version'] = chat_history.transition(
-        message, 'undoing', 'undone', outcome=result.get('todo_msg', ''))
-    result['conversation_id'] = message['conversation_id']
+        _sync_todo(result, current)
+    chat_history.record_outcome(message, 'undone', result['todo_msg'])
+    result['conversation_id'] = conversation_id
     return jsonify(result)
 
 
