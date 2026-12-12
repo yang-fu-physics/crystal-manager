@@ -4,7 +4,8 @@
 import sqlite3
 import json
 import os
-import shutil
+import hashlib
+from pathlib import Path
 from datetime import datetime
 import config
 
@@ -211,8 +212,10 @@ has_pdf INTEGER DEFAULT 0,
 
 
 def get_sample_subfolder(sample_id: str, subtype: str) -> str:
-    """Return (and create) uploads/{sample_id}/{subtype}/ directory."""
-    safe_id = "".join(c if (c.isalnum() or c in '-_.') else '_' for c in sample_id)
+    # 常用编号可读，其余编号使用独立目录，避免替换特殊字符和大小写折叠造成冲突。
+    safe_id = sample_id
+    if not sample_id.isascii() or not sample_id.replace('-', '').isalnum() or sample_id != sample_id.upper():
+        safe_id = '~' + hashlib.sha256(sample_id.encode()).hexdigest()
     folder = os.path.join(config.UPLOAD_FOLDER, safe_id, subtype)
     os.makedirs(folder, exist_ok=True)
     return folder
@@ -372,72 +375,28 @@ def update_sample(sample_id, data, expected_sample=None):
     new_id = data.get('id', sample_id)
 
     try:
+        conn.execute("BEGIN IMMEDIATE")
         if expected_sample is not None:
-            conn.execute("BEGIN IMMEDIATE")
             latest = sample_to_dict(conn.execute("SELECT * FROM samples WHERE id = ?", (sample_id,)).fetchone())
             if latest is None or any(value != expected_sample[key] for key, value in latest.items()):
                 raise SampleChangedError('样品已发生变化，请重新生成方案')
         if new_id != sample_id:
-            conn.commit() # ensure no active transaction
-            conn.execute("PRAGMA foreign_keys = OFF")
-            conn.execute("BEGIN TRANSACTION")
-            
-            conn.execute(
-                """UPDATE samples SET id=?, target_product=?, is_successful=?, has_electric=?, has_magnetic=?, has_specific_heat=?, has_xrd=?, has_edx=?, has_pdf=?, growth_process=?, growth_process_en=?,
-                   element_ratios=?, actual_masses=?, notes=?, results=?, results_en=?,
-                   sintering_start=?, sintering_duration=?, sintering_end=?,
-                   growth_method=COALESCE(?, growth_method), actual_product=COALESCE(?, actual_product), updated_at=?
-                   WHERE id=?""",
-                (new_id, data.get('target_product', ''), data.get('status', 2), data.get('has_electric', 0), data.get('has_magnetic', 0), data.get('has_specific_heat', 0), data.get('has_xrd', 0), data.get('has_edx', 0),
-            data.get('has_pdf', 0), data.get('growth_process', ''), data.get('growth_process_en', ''), json.dumps(data.get('element_ratios', []), ensure_ascii=False), json.dumps(data.get('actual_masses', []), ensure_ascii=False), data.get('notes', ''), data.get('results', ''), data.get('results_en', ''), data.get('sintering_start', ''), data.get('sintering_duration', None), data.get('sintering_end', ''), data.get('growth_method'), data.get('actual_product'), now, sample_id)
-            )
-            
+            conn.execute("PRAGMA defer_foreign_keys = ON")
+        conn.execute(
+            """UPDATE samples SET id=?, target_product=?, is_successful=?, has_electric=?, has_magnetic=?, has_specific_heat=?, has_xrd=?, has_edx=?, has_pdf=?, growth_process=?, growth_process_en=?,
+               element_ratios=?, actual_masses=?, notes=?, results=?, results_en=?,
+               sintering_start=?, sintering_duration=?, sintering_end=?,
+               growth_method=COALESCE(?, growth_method), actual_product=COALESCE(?, actual_product), updated_at=?
+               WHERE id=?""",
+            (new_id, data.get('target_product', ''), data.get('status', 2), data.get('has_electric', 0), data.get('has_magnetic', 0), data.get('has_specific_heat', 0), data.get('has_xrd', 0), data.get('has_edx', 0),
+        data.get('has_pdf', 0), data.get('growth_process', ''), data.get('growth_process_en', ''), json.dumps(data.get('element_ratios', []), ensure_ascii=False), json.dumps(data.get('actual_masses', []), ensure_ascii=False), data.get('notes', ''), data.get('results', ''), data.get('results_en', ''), data.get('sintering_start', ''), data.get('sintering_duration', None), data.get('sintering_end', ''), data.get('growth_method'), data.get('actual_product'), now, sample_id)
+        )
+
+        if new_id != sample_id:
+            # 路径保持不变。旧样品可能共享目录，不能移动整个目录。
             for table in ['photos', 'edx_images', 'xrd_images', 'data_files', 'other_files', 'todo_tasks']:
-                try:
-                    conn.execute(f"UPDATE {table} SET sample_id=? WHERE sample_id=?", (new_id, sample_id))
-                except sqlite3.OperationalError:
-                    pass # just in case a table doesn't exist or misses the column
-            
-            # rename upload folder and update filepaths
-            old_safe_id = "".join(c if (c.isalnum() or c in '-_.') else '_' for c in sample_id)
-            new_safe_id = "".join(c if (c.isalnum() or c in '-_.') else '_' for c in new_id)
-            old_folder = os.path.join(config.UPLOAD_FOLDER, old_safe_id)
-            new_folder = os.path.join(config.UPLOAD_FOLDER, new_safe_id)
-            if os.path.exists(old_folder) and old_folder != new_folder:
-                # avoid collision
-                if not os.path.exists(new_folder):
-                    os.rename(old_folder, new_folder)
-            
-            # Update filepaths in DB to point to the new folder
-            old_folder_norm = os.path.normpath(old_folder)
-            new_folder_norm = os.path.normpath(new_folder)
-            for table in ['photos', 'edx_images', 'xrd_images', 'data_files', 'other_files']:
-                try:
-                    rows = conn.execute(f"SELECT id, filepath FROM {table} WHERE sample_id=?", (new_id,)).fetchall()
-                    for r in rows:
-                        old_fp = r['filepath']
-                        if old_fp:
-                            old_fp_norm = os.path.normpath(old_fp)
-                            if old_fp_norm.startswith(old_folder_norm):
-                                rel_path = old_fp_norm[len(old_folder_norm):].lstrip(os.sep)
-                                new_fp = os.path.join(new_folder_norm, rel_path)
-                                conn.execute(f"UPDATE {table} SET filepath=? WHERE id=?", (new_fp, r['id']))
-                except sqlite3.OperationalError:
-                    pass
-            
-            conn.commit()
-            conn.execute("PRAGMA foreign_keys = ON")
-        else:
-            conn.execute(
-                """UPDATE samples SET id=?, target_product=?, is_successful=?, has_electric=?, has_magnetic=?, has_specific_heat=?, has_xrd=?, has_edx=?, has_pdf=?, growth_process=?, growth_process_en=?,
-                   element_ratios=?, actual_masses=?, notes=?, results=?, results_en=?,
-                   sintering_start=?, sintering_duration=?, sintering_end=?,
-                   growth_method=COALESCE(?, growth_method), actual_product=COALESCE(?, actual_product), updated_at=?
-                   WHERE id=?""",
-                (new_id, data.get('target_product', ''), data.get('status', 2), data.get('has_electric', 0), data.get('has_magnetic', 0), data.get('has_specific_heat', 0), data.get('has_xrd', 0), data.get('has_edx', 0),
-            data.get('has_pdf', 0), data.get('growth_process', ''), data.get('growth_process_en', ''), json.dumps(data.get('element_ratios', []), ensure_ascii=False), json.dumps(data.get('actual_masses', []), ensure_ascii=False), data.get('notes', ''), data.get('results', ''), data.get('results_en', ''), data.get('sintering_start', ''), data.get('sintering_duration', None), data.get('sintering_end', ''), data.get('growth_method'), data.get('actual_product'), now, sample_id)
-            )
-            conn.commit()
+                conn.execute(f"UPDATE {table} SET sample_id=? WHERE sample_id=?", (new_id, sample_id))
+        conn.commit()
     finally:
         conn.close()
     return get_sample(new_id)
@@ -472,17 +431,11 @@ def delete_sample(sample_id, expected_sample=None):
     if expected_sample is not None:
         return True  # AI 新建不创建附件或目录；撤销时不操作文件系统。
 
-    # 删除文件 —— 先尝试删除整个样品文件夹
-    safe_id = "".join(c if (c.isalnum() or c in '-_.') else '_' for c in sample_id)
-    sample_folder = os.path.join(config.UPLOAD_FOLDER, safe_id)
-    if os.path.isdir(sample_folder):
-        shutil.rmtree(sample_folder, ignore_errors=True)
-    else:
-        # Fallback: delete individual files (legacy flat structure)
-        for row in list(photos) + list(edx_imgs) + list(xrd_imgs) + list(data_files) + list(other_files):
-            filepath = row['filepath']
-            if os.path.exists(filepath):
-                os.remove(filepath)
+    # 只移除本样品登记的文件，包括旧版共享目录内的附件。
+    for row in photos + edx_imgs + xrd_imgs + data_files + other_files:
+        path = Path(row['filepath'])
+        path.unlink(missing_ok=True)
+        path.with_name('thumb_' + path.name).unlink(missing_ok=True)
 
     return True
 
@@ -533,6 +486,7 @@ def add_edx_image(sample_id, filename, filepath):
             (sample_id, filename, filepath, now)
         )
         edx_id = cursor.lastrowid
+        conn.execute("UPDATE samples SET has_edx=1 WHERE id=?", (sample_id,))
         conn.commit()
     finally:
         conn.close()
@@ -578,6 +532,7 @@ def add_xrd_image(sample_id, filename, filepath):
             (sample_id, filename, filepath, now)
         )
         xrd_id = cursor.lastrowid
+        conn.execute("UPDATE samples SET has_xrd=1 WHERE id=?", (sample_id,))
         conn.commit()
     finally:
         conn.close()
@@ -638,6 +593,8 @@ def add_other_file(sample_id, filename, filepath):
             (sample_id, filename, filepath, now)
         )
         file_id = cursor.lastrowid
+        if filename.lower().endswith('.pdf'):
+            conn.execute("UPDATE samples SET has_pdf=1 WHERE id=?", (sample_id,))
         conn.commit()
     finally:
         conn.close()

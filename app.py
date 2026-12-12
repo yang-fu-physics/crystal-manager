@@ -268,7 +268,9 @@ def _create_sample(data):
     result = dict(sample) if isinstance(sample, dict) else sample
     result['todo_synced'] = todo_synced
     result['todo_msg'] = todo_msg
-    return jsonify(result), 201
+    response = jsonify(result)
+    response.set_etag(ai_chat.fingerprint(sample))
+    return response, 201
 
 
 @app.route('/api/samples/<sample_id>', methods=['GET'])
@@ -281,6 +283,7 @@ def get_sample(sample_id):
             for attachment in sample[collection]:
                 attachment.pop('filepath')
     response = jsonify(sample)
+    response.set_etag(ai_chat.fingerprint(sample))
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
 
@@ -301,6 +304,11 @@ def _update_sample(sample_id, data, expected_sample=None):
     existing = models.get_sample(sample_id)
     if not existing:
         return jsonify({'error': '样品不存在'}), 404
+
+    if request.if_match:
+        if not request.if_match.contains(ai_chat.fingerprint(existing)):
+            raise Conflict('样品已被修改，请保留草稿并重新打开样品后再保存')
+        expected_sample = existing
 
     # Preserve English results for clients that predate the bilingual field.
     if 'results_en' not in data:
@@ -343,7 +351,9 @@ def _update_sample(sample_id, data, expected_sample=None):
     result = dict(sample) if isinstance(sample, dict) else sample
     result['todo_synced'] = todo_synced
     result['todo_msg'] = todo_msg
-    return jsonify(result)
+    response = jsonify(result)
+    response.set_etag(ai_chat.fingerprint(sample))
+    return response
 
 
 @app.route('/api/chat/conversations', methods=['GET', 'POST'])

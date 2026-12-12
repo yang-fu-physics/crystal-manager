@@ -4,6 +4,9 @@
 
 // ---- State ----
 let currentSampleId = null;   // 当前选中的样品 ID
+let selectionRequest = 0;
+let attachmentRequest = 0;
+let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
 let isNewSample = false;      // 是否是新建样品
 let originalData = null;      // 编辑前的原始数据 (用于退出编辑恢复)
@@ -807,8 +810,7 @@ async function loadSampleList(query = '') {
 }
 
 async function selectSample(id, scrollToTop = true) {
-    currentSampleId = id;
-    isNewSample = false;
+    const requestId = ++selectionRequest;
     closeSidebar(); // auto-close on mobile
 
     try {
@@ -816,11 +818,17 @@ async function selectSample(id, scrollToTop = true) {
         if (!resp.ok) throw new Error(t('messages.fetchSampleFailed'));
         const sample = await resp.json();
 
+        if (requestId !== selectionRequest) return;
+        currentSampleId = id;
+        isNewSample = false;
+        sampleETag = resp.headers.get('ETag');
         originalData = JSON.parse(JSON.stringify(sample));
         fillForm(sample);
         showForm(t('form.editSampleTitle'), true, scrollToTop);
         highlightActive(id);
+        return true;
     } catch (e) {
+        if (requestId !== selectionRequest) return;
         console.error(e);
         showToast(t('messages.fetchSampleFailed'), 'error');
     }
@@ -852,7 +860,7 @@ async function navigateSample(direction) {
     }
     
     const targetId = items[targetIndex].dataset.id;
-    await selectSample(targetId, false);
+    if (!await selectSample(targetId, false)) return;
     showToast((t('messages.switchedTo') || '已切换到样品 ') + targetId, 'success');
 }
 
@@ -860,6 +868,7 @@ async function navigateSample(direction) {
 // Form Operations
 // ============================================================
 function createNewSample() {
+    selectionRequest++;
     currentSampleId = null;
     isNewSample = true;
     originalData = null;
@@ -995,20 +1004,7 @@ function fillForm(sample) {
         });
     }
 
-    // 照片
-    renderPhotos(sample.photos || []);
-
-    // XRD
-    renderXrd(sample.xrd_images || []);
-
-    // EDX
-    renderEdxList(sample.edx_images || []);
-
-    // 数据文件
-    renderDataFiles(sample.data_files || []);
-
-    // 其他文件
-    renderOtherFiles(sample.other_files || []);
+    renderAttachments(sample);
     updateCalcDisplays();
 }
 
@@ -1043,6 +1039,8 @@ async function saveSample() {
 
     // Capture sample ID at start to detect navigation during async save
     const savingForSampleId = currentSampleId || id;
+    const savingSelection = selectionRequest;
+    const savingOriginal = originalData;
 
     let statusVal = 1;
     if (toggleFail.classList.contains('active')) statusVal = 0;
@@ -1115,7 +1113,7 @@ async function saveSample() {
         } else {
             resp = await fetch(`/api/samples/${encodeURIComponent(savingForSampleId)}`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'If-Match': sampleETag },
                 body: JSON.stringify(data)
             });
         }
@@ -1142,7 +1140,8 @@ async function saveSample() {
         // Race condition guard: only update form if the user is still viewing
         // the same sample that was being saved. If they navigated away during
         // the async save, just refresh the sample list silently.
-        if (currentSampleId === savingForSampleId || currentSampleId === saved.id || isNewSample) {
+        if (selectionRequest === savingSelection && originalData === savingOriginal) {
+            sampleETag = resp.headers.get('ETag');
             currentSampleId = saved.id;
             isNewSample = false;
             originalData = JSON.parse(JSON.stringify(saved));
@@ -1173,6 +1172,7 @@ async function saveSample() {
 }
 
 function cancelEdit() {
+    selectionRequest++;
     if (isNewSample) {
         // 退出新建
         sampleForm.style.display = 'none';
@@ -1192,6 +1192,7 @@ function cancelEdit() {
 async function deleteSample() {
     if (!currentSampleId) return;
     if (!confirm(t('messages.confirmDelete', currentSampleId))) return;
+    const deletingSelection = ++selectionRequest;
 
     try {
         const resp = await fetch(`/api/samples/${encodeURIComponent(currentSampleId)}`, {
@@ -1199,6 +1200,7 @@ async function deleteSample() {
         });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
 
+        if (selectionRequest !== deletingSelection) return loadSampleList(searchInput.value);
         showToast(t('messages.deleteSuccess'), 'success');
         sampleForm.style.display = 'none';
         emptyState.style.display = 'flex';
@@ -1212,6 +1214,7 @@ async function deleteSample() {
 }
 
 function copySample() {
+    selectionRequest++;
     if (!originalData) return;
 
     // 切换为新建模式，但保留关键字段
@@ -1445,6 +1448,40 @@ function setupUploadZone(zone, input, onFiles) {
     });
 }
 
+function renderAttachments(sample) {
+    renderPhotos(sample.photos || []);
+    renderXrd(sample.xrd_images || []);
+    renderEdxList(sample.edx_images || []);
+    renderDataFiles(sample.data_files || []);
+    renderOtherFiles(sample.other_files || []);
+}
+
+async function refreshAttachments(id, flag) {
+    const requestId = ++attachmentRequest;
+    const original = originalData;
+    const resp = await fetch(`/api/samples/${encodeURIComponent(id)}`);
+    if (!resp.ok) throw new Error(t('messages.fetchSampleFailed'));
+    const sample = await resp.json();
+    if (requestId !== attachmentRequest || currentSampleId !== id || original !== originalData) return;
+
+    const collections = ['photos', 'xrd_images', 'edx_images', 'data_files', 'other_files'];
+    // 上传只能改变对应测量标记。其他字段发生变化时保留旧版本，交由保存时提示冲突。
+    const sameRecord = Object.keys(sample).every(key =>
+        collections.includes(key) || (key === flag && sample[key] === 1) ||
+        JSON.stringify(original[key]) === JSON.stringify(sample[key]));
+    for (const key of collections) original[key] = sample[key];
+    if (sameRecord) {
+        if (flag && sample[flag] !== original[flag]) {
+            const buttons = {has_edx: toggleEDX, has_xrd: toggleXRD, has_pdf: togglePDF};
+            buttons[flag].classList.add('active');
+            original[flag] = sample[flag];
+        }
+        sampleETag = resp.headers.get('ETag');
+    }
+    renderAttachments(sample);
+    await loadSampleList(searchInput.value);
+}
+
 async function uploadFiles(files, type) {
     // 必须先保存样品
     if (isNewSample || !currentSampleId) {
@@ -1486,32 +1523,10 @@ async function uploadFiles(files, type) {
             return;
         }
 
-        // Auto update toggle and save if it's xrd or edx
-        let autoSaved = false;
-        if (type === 'xrd' && toggleXRD && !toggleXRD.classList.contains('active')) {
-            toggleXRD.classList.add('active');
-            await saveSample();
-            autoSaved = true;
-        } else if (type === 'edx' && toggleEDX && !toggleEDX.classList.contains('active')) {
-            toggleEDX.classList.add('active');
-            await saveSample();
-            autoSaved = true;
-        } else if (type === 'otherfiles') {
-            const hasPdfUploaded = Array.from(files).some(f => f.name.toLowerCase().endsWith('.pdf'));
-            if (hasPdfUploaded && togglePDF && !togglePDF.classList.contains('active')) {
-                togglePDF.classList.add('active');
-                await saveSample();
-                autoSaved = true;
-            }
-        }
-
-        if (!autoSaved) {
-            showToast(t('messages.uploadSuccess'), 'success');
-            // Double-check again after the await, in case user navigated during saveSample
-            if (currentSampleId === uploadingSampleId) {
-                await selectSample(currentSampleId, false);
-            }
-        }
+        const isPdf = type === 'otherfiles' && Array.from(files).some(file => /[.]pdf$/i.test(file.name));
+        const flag = isPdf ? 'has_pdf' : {xrd: 'has_xrd', edx: 'has_edx'}[type];
+        await refreshAttachments(uploadingSampleId, flag);
+        showToast(t('messages.uploadSuccess'), 'success');
     } catch (e) {
         showToast(e.message, 'error');
     }
@@ -1933,7 +1948,7 @@ async function deleteAttachment(type, id) {
         showToast(t('messages.deleteSuccess'), 'success');
         // 重新加载（保持滚动位置），但仅当用户仍在查看同一个样品时
         if (currentSampleId && currentSampleId === deletingFromSampleId) {
-            await selectSample(currentSampleId, false);
+            await refreshAttachments(deletingFromSampleId);
         }
     } catch (e) {
         showToast(e.message, 'error');
