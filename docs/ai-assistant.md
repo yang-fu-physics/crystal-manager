@@ -37,9 +37,10 @@ READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 | 方法与路径 | 返回内容 |
 | --- | --- |
 | `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法和备注；省略 `q` 列出全部 |
-| `GET /api/samples/<编号>` | 样品详情，包含中英文结果、生长流程、方法、实际产物、比例、质量及附件元数据；各附件记录仅移除 `filepath` 字段 |
+| `GET /api/samples/<编号>` | 样品详情和附件元数据，每条附件记录提供相对本站的 `download_url` |
+| `GET /api/samples/<编号>/attachments/<类别>/<附件 ID>` | 以原文件名下载样品附件。类别与详情里的分组一致，包括 `photos`、`edx_images`、`xrd_images`、`data_files` 和 `other_files` |
 
-这两个接口也接受 `HEAD`。令牌权限仅覆盖上述检索和详情接口，其他路径及写入方法返回 `403`，包括聊天、确认、撤销、导出和附件下载。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
+这些接口也接受 `HEAD`。已启用的只读令牌在升级后即可下载样品附件，包括 `.dat`、CSV、PDF 和图片。下载时用同一令牌请求详情返回的 `download_url`。样品、类别或附件 ID 不匹配，或原文件已缺失时返回 `404`。其他路径及写入方法返回 `403`，包括聊天、导出和直接访问 `/uploads/`。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
 
 `Basic` 等其他认证 scheme 沿用网页的密码登录与 Cookie 验证，兼容前置 HTTP Basic Auth 反向代理透传的 `Authorization` 头。反向代理负责验证 Basic 凭据，样品 API 仍需网页登录。只读响应中的附件元数据包含 ID、文件名、上传时间、EDX 识别数据和排序等字段。
 
@@ -52,6 +53,10 @@ curl --get 'https://your-domain.example/api/samples' \
 
 curl 'https://your-domain.example/api/samples/H041' \
   -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+
+# 假设详情中 data_files 下所需文件的 ID 为 7
+curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files/7' \
+  -H "Authorization: Bearer $CRYSTAL_READ_TOKEN" --output measurement.dat
 ```
 
 ## 上传与解读图片

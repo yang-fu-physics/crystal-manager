@@ -1,4 +1,5 @@
 import re
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ def test_token_cannot_access_other_routes_or_methods(app, read_headers, logged_i
         for rule in app.url_map.iter_rules():
             path = re.sub(r'<[^>]+>', '1', rule.rule)
             methods = rule.methods
-            if rule.endpoint in ('list_samples', 'get_sample'):
+            if rule.endpoint in ('list_samples', 'get_sample', 'download_sample_attachment'):
                 methods = methods - {'GET', 'HEAD'}
             for method in methods:
                 response = reader.open(path, method=method, headers=read_headers, json={})
@@ -70,7 +71,7 @@ def test_token_attachment_metadata_excludes_paths(app, read_headers, logged_in):
         filename = collection + '.dat'
         filepath = Path(test_config.UPLOAD_FOLDER, 'ATTACHED', collection, filename)
         filepath.parent.mkdir(parents=True)
-        filepath.write_bytes(b'attachment contents')
+        filepath.write_bytes(collection.encode() + b'\x00\xff')
         attachment_id = add_attachment('ATTACHED', filename, str(filepath))
         if collection == 'edx_images':
             models.update_edx_recognized_data(attachment_id, {'Fe': 50, 'Se': 50})
@@ -83,16 +84,59 @@ def test_token_attachment_metadata_excludes_paths(app, read_headers, logged_in):
         assert detail.status_code == 200
         external = detail.get_json()
         for collection, _ in attachments:
-            assert external[collection] == [
-                {key: value for key, value in attachment.items() if key != 'filepath'}
-                for attachment in saved[collection]
-            ]
+            record, = external[collection]
+            url = record.pop('download_url')
+            assert record == {key: value for key, value in saved[collection][0].items() if key != 'filepath'}
+            assert url == f"/api/samples/ATTACHED/attachments/{collection}/{record['id']}"
+            with reader.get(url, headers=read_headers) as download:
+                assert download.status_code == 200
+                assert download.data == collection.encode() + b'\x00\xff'
+                assert download.headers['Content-Disposition'] == 'attachment; filename=' + record['filename']
+                assert download.cache_control.no_store
+            with reader.head(url, headers=read_headers) as head:
+                assert head.status_code == 200 and head.data == b''
+                assert head.content_length == len(collection) + 2
         assert external['results'] == saved['results']
         if logged_in:
             assert reader.get('/api/samples/ATTACHED').get_json() == saved
-            assert reader.get('/uploads/ATTACHED/photos/photos.dat').data == b'attachment contents'
+            with reader.get('/uploads/ATTACHED/photos/photos.dat') as photo:
+                assert photo.data == b'photos\x00\xff'
         assert reader.get('/uploads/ATTACHED/photos/photos.dat', headers=read_headers).status_code == 403
     assert models.get_sample('ATTACHED') == saved
+
+
+def test_uploaded_dat_download_uses_sample_collection_and_id(app, client, read_headers):
+    models.create_sample({'id': 'H041'})
+    models.create_sample({'id': 'H042'})
+    original = b'Field\tVoltage\r\n1.0\t2.5\r\n'
+    uploaded = client.post('/api/samples/H041/datafiles', data={'file': (BytesIO(original), '测量.dat')})
+    assert uploaded.status_code == 201
+    record = uploaded.get_json()[0]
+    with app.test_client() as reader:
+        url = reader.get('/api/samples/H041', headers=read_headers).get_json()['data_files'][0]['download_url']
+        assert reader.get(url).status_code == 401
+        assert reader.get(url, headers={'Authorization': 'Bearer wrong'}).status_code == 401
+        with reader.get(url, headers=read_headers) as download:
+            assert download.data == original
+            assert "filename*=UTF-8''" in download.headers['Content-Disposition']
+        for invalid in (url.replace('H041', 'H042'), url.replace('data_files', 'photos'),
+                        url.replace('data_files', 'chat_images'), url + '1'):
+            assert reader.get(invalid, headers=read_headers).status_code == 404
+        Path(record['filepath']).unlink()
+        assert reader.get(url, headers=read_headers).status_code == 404
+
+
+def test_download_rejects_paths_outside_sample_storage(app, tmp_path, read_headers):
+    models.create_sample({'id': 'H041'})
+    for path in (tmp_path / 'private.dat', Path(test_config.UPLOAD_FOLDER, '_chat_images', 'private.jpg')):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'private contents')
+        attachment_id = models.add_other_file('H041', path.name, str(path))
+        url = f'/api/samples/H041/attachments/other_files/{attachment_id}'
+        with app.test_client() as reader:
+            response = reader.get(url, headers=read_headers)
+            assert response.status_code == 404
+            assert str(path) not in response.get_data(as_text=True)
 
 
 @pytest.mark.parametrize('header', ['Bearer', 'Bearer wrong', 'Bearer\twrong', ' bearer wrong',
