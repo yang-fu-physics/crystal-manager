@@ -230,12 +230,10 @@ def reorder_samples():
     return jsonify({'success': True})
 
 
-def _sample_response(sample):
-    response = jsonify(sample)
+def _set_sample_version(response, sample):
     response.set_etag(ai_chat.fingerprint(sample))
     # 反向代理可能移除 ETag 或将其改为弱验证器，网页另取原始版本。
     response.headers['X-Sample-Version'] = response.headers['ETag']
-    return response
 
 
 @app.route('/api/samples', methods=['POST'])
@@ -259,7 +257,9 @@ def create_sample():
 
     result = dict(sample)
     _sync_todo(result, None)
-    return _sample_response(result), 201
+    response = jsonify(result)
+    _set_sample_version(response, sample)
+    return response, 201
 
 
 @app.route('/api/samples/<sample_id>', methods=['GET'])
@@ -271,7 +271,8 @@ def get_sample(sample_id):
         for collection in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
             for attachment in sample[collection]:
                 attachment.pop('filepath')
-    response = _sample_response(sample)
+    response = jsonify(sample)
+    _set_sample_version(response, sample)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
 
@@ -320,7 +321,9 @@ def update_sample(sample_id):
 
     result = dict(sample)
     _sync_todo(result, existing)
-    return _sample_response(result)
+    response = jsonify(result)
+    _set_sample_version(response, sample)
+    return response
 
 
 def _sync_todo(result, before):
