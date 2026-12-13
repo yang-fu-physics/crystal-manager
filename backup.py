@@ -94,17 +94,31 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def _check_attachments(database, files):
-    """快照引用的每个样品附件和聊天图片都必须存在于该时间点的文件清单中。"""
-    root = Path(config.UPLOAD_FOLDER).resolve()
-    with closing(sqlite3.connect(database)) as conn:
+def _check_attachments(database, files, *, source_root=None, restore_root=None):
+    """核对文件清单，仅在恢复时将临时数据库中的路径改为最终目标路径。"""
+    root = source_root or Path(config.UPLOAD_FOLDER).resolve().as_posix()
+    prefix = root.replace("\\", "/").rstrip("/") + "/"
+    with closing(sqlite3.connect(database)) as conn, conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table in ("photos", "edx_images", "xrd_images", "data_files", "other_files"):
-            if table in tables:
-                for (path,) in conn.execute(f"SELECT filepath FROM {table}"):
-                    relative = Path(path).resolve().relative_to(root).as_posix()
-                    if relative not in files:
-                        raise ValueError(f"备份缺少样品附件: {relative}")
+            if table not in tables:
+                continue
+            rows = conn.execute(f"SELECT id, filepath FROM {table}").fetchall()
+            for attachment_id, path in rows:
+                normalized = path.replace("\\", "/")
+                if normalized.startswith(prefix):
+                    relative = normalized[len(prefix):]
+                else:
+                    # 旧版备份及已搬迁的数据可能仍使用原主机上的绝对路径。
+                    _, marker, relative = normalized.rpartition("/uploads/")
+                    if not marker:
+                        raise ValueError(f"无法定位备份附件: {path}")
+                if relative not in files:
+                    raise ValueError(f"备份缺少样品附件: {relative}")
+                if restore_root is not None:
+                    destination = str(restore_root / relative)
+                    if destination != path:
+                        conn.execute(f"UPDATE {table} SET filepath=? WHERE id=?", (destination, attachment_id))
         if "chat_images" in tables:
             for (image_id,) in conn.execute("SELECT id FROM chat_images"):
                 if f"_chat_images/{image_id}.jpg" not in files:
@@ -159,6 +173,7 @@ def _write_full_backup():
                     output.write(source, "uploads/" + relative)
             _check_attachments(database, files)
             output.writestr("backup_info.json", json.dumps({
+                "upload_root": root.resolve().as_posix(),
                 "format_version": 2, "kind": "full", "timestamp": timestamp, "files": files,
             }, ensure_ascii=False))
         _save_manifest({"format_version": 2, "base_full": name, "last_incremental": None, "files": files})
@@ -191,6 +206,7 @@ def run_backup():
             files, copied, deleted, added, updated = _backup_files(temporary, manifest["files"])
             _check_attachments(Path(temporary, "db.sqlite"), files)
             info = {
+                "upload_root": Path(config.UPLOAD_FOLDER).resolve().as_posix(),
                 "sha256": {name: _sha256(Path(temporary, "files", name)) for name in copied},
                 "format_version": 2, "kind": "incremental", "timestamp": timestamp,
                 "base_full": manifest["base_full"], "previous_incremental": manifest["last_incremental"],
@@ -311,6 +327,7 @@ def restore_backup(timestamp=None, target_upload_dir=None, target_db_path=None, 
             staged_uploads = Path(temporary, "uploads")
             staged_uploads.mkdir()
             staged_db = Path(temporary, "db.sqlite")
+            info = {}
             with zipfile.ZipFile(Path(config.FULL_BACKUP_FOLDER, plan["full_backup"])) as archive:
                 with archive.open("db.sqlite") as source, staged_db.open("wb") as output:
                     shutil.copyfileobj(source, output)
@@ -350,7 +367,7 @@ def restore_backup(timestamp=None, target_upload_dir=None, target_db_path=None, 
             _check_attachments(staged_db, {
                 file.relative_to(staged_uploads).as_posix()
                 for file in staged_uploads.rglob("*") if file.is_file()
-            })
+            }, source_root=info.get("upload_root"), restore_root=uploads)
             # 临时目录与 uploads 同卷；保留原目录，数据库恢复失败时还原文件。
             old_uploads = Path(temporary, "previous-uploads")
             had_uploads = uploads.exists()

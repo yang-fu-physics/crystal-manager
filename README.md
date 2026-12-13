@@ -219,6 +219,8 @@ python restore_backup.py
 
 Before publishing a backup or replacing live data, the application checks that the files referenced by sample and chat records are present. Retry if a concurrent deletion interrupts a backup. New incremental backups store SHA-256 checksums for copied files. Restore verifies these checksums when available and still accepts older increments.
 
+New backups record the source upload directory. Restore updates attachment paths in the restored database to point to the destination. For older backups moved between machines, the original path must contain an `uploads/` directory. Unresolved or missing attachments stop the restore before live data is replaced.
+
 New timestamps include microseconds; use the exact values from `list`. The original `python restore_backup.py <timestamp>` form and older second-resolution timestamps remain supported.
 
 Legacy backups remain readable when a full baseline is available. Old incrementals lack predecessor links and deletion records, so missing steps cannot be verified and historic attachment deletions cannot be reconstructed. The CLI warns before restoring those increments. New backup chains include these records.

@@ -378,3 +378,38 @@ def test_bad_incremental_checksum_preserves_live_data(backup_store, upload, corr
     with pytest.raises(ValueError, match='SHA-256'):
         backup.restore_backup()
     assert file.read_bytes() == b'live'
+
+
+@pytest.mark.parametrize('legacy_path', [r'C:\old\uploads\A\data\sample.dat', '/srv/old/uploads/A/data/sample.dat'])
+def test_moved_legacy_attachment_restores_to_new_location(backup_store, upload, legacy_path):
+    models.create_sample({'id': 'A'})
+    upload('A/data/sample.dat', b'measurement')
+    models.add_data_file('A', 'sample.dat', legacy_path)
+    backup.run_full_backup()
+    delta = Path(backup.run_backup())
+    target = backup_store / 'new' / 'files'
+    database = target.parent / 'samples.db'
+    backup.restore_backup(delta.name, target, database)
+    with closing(sqlite3.connect(database)) as conn:
+        restored = Path(conn.execute('SELECT filepath FROM data_files').fetchone()[0])
+    assert restored == target / 'A/data/sample.dat'
+    assert restored.read_bytes() == b'measurement'
+    assert models.get_sample('A')['data_files'][0]['filepath'] == legacy_path
+
+
+@pytest.mark.parametrize('incremental', [False, True])
+def test_recorded_custom_upload_root_survives_migration(backup_store, upload, monkeypatch, incremental):
+    monkeypatch.setattr(test_config, 'UPLOAD_FOLDER', str(backup_store / 'custom-source'))
+    models.create_sample({'id': 'A'})
+    path = upload('A/photo.jpg', b'original')
+    models.add_photo('A', 'photo.jpg', str(path))
+    backup.run_full_backup()
+    if incremental:
+        upload('A/photo.jpg', b'updated')
+        backup.run_backup()
+    target = backup_store / 'changed-root'
+    monkeypatch.setattr(test_config, 'UPLOAD_FOLDER', str(target))
+    backup.restore_backup()
+    restored = Path(models.get_sample('A')['photos'][0]['filepath'])
+    assert restored == target / 'A/photo.jpg'
+    assert restored.read_bytes() == (b'updated' if incremental else b'original')
