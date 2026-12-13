@@ -6,6 +6,7 @@
 let currentSampleId = null;   // 当前选中的样品 ID
 let selectionRequest = 0;
 let attachmentRequest = 0;
+const pendingAttachmentFlags = new Set();
 let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
 let isNewSample = false;      // 是否是新建样品
@@ -809,6 +810,10 @@ async function loadSampleList(query = '') {
     }
 }
 
+function sampleVersion(response) {
+    return response.headers.get('X-Sample-Version') || response.headers.get('ETag');
+}
+
 async function selectSample(id, scrollToTop = true) {
     const requestId = ++selectionRequest;
     closeSidebar(); // auto-close on mobile
@@ -821,7 +826,8 @@ async function selectSample(id, scrollToTop = true) {
         if (requestId !== selectionRequest) return;
         currentSampleId = id;
         isNewSample = false;
-        sampleETag = resp.headers.get('ETag');
+        sampleETag = sampleVersion(resp);
+        pendingAttachmentFlags.clear();
         originalData = JSON.parse(JSON.stringify(sample));
         fillForm(sample);
         showForm(t('form.editSampleTitle'), true, scrollToTop);
@@ -1113,7 +1119,10 @@ async function saveSample() {
         } else {
             resp = await fetch(`/api/samples/${encodeURIComponent(savingForSampleId)}`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json', 'If-Match': sampleETag },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(sampleETag ? {'If-Match': sampleETag} : {}),
+                },
                 body: JSON.stringify(data)
             });
         }
@@ -1141,9 +1150,10 @@ async function saveSample() {
         // the same sample that was being saved. If they navigated away during
         // the async save, just refresh the sample list silently.
         if (selectionRequest === savingSelection && originalData === savingOriginal) {
-            sampleETag = resp.headers.get('ETag');
+            sampleETag = sampleVersion(resp);
             currentSampleId = saved.id;
             isNewSample = false;
+            pendingAttachmentFlags.clear();
             originalData = JSON.parse(JSON.stringify(saved));
             fillForm(saved);
             showForm(t('form.editSampleTitle'), true, false);
@@ -1458,6 +1468,7 @@ function renderAttachments(sample) {
 
 async function refreshAttachments(id, flag) {
     const requestId = ++attachmentRequest;
+    if (flag) pendingAttachmentFlags.add(flag);
     const original = originalData;
     const resp = await fetch(`/api/samples/${encodeURIComponent(id)}`);
     if (!resp.ok) throw new Error(t('messages.fetchSampleFailed'));
@@ -1467,17 +1478,20 @@ async function refreshAttachments(id, flag) {
     const collections = ['photos', 'xrd_images', 'edx_images', 'data_files', 'other_files'];
     // 上传只能改变对应测量标记。其他字段发生变化时保留旧版本，交由保存时提示冲突。
     const sameRecord = Object.keys(sample).every(key =>
-        collections.includes(key) || (key === flag && sample[key] === 1) ||
+        collections.includes(key) || (pendingAttachmentFlags.has(key) && sample[key] === 1) ||
         JSON.stringify(original[key]) === JSON.stringify(sample[key]));
     for (const key of collections) original[key] = sample[key];
     if (sameRecord) {
-        if (flag && sample[flag] !== original[flag]) {
-            const buttons = {has_edx: toggleEDX, has_xrd: toggleXRD, has_pdf: togglePDF};
-            buttons[flag].classList.add('active');
-            original[flag] = sample[flag];
+        const buttons = {has_edx: toggleEDX, has_xrd: toggleXRD, has_pdf: togglePDF};
+        for (const key of pendingAttachmentFlags) {
+            if (sample[key] !== original[key]) {
+                buttons[key].classList.add('active');
+                original[key] = sample[key];
+            }
         }
-        sampleETag = resp.headers.get('ETag');
+        sampleETag = sampleVersion(resp);
     }
+    pendingAttachmentFlags.clear();
     renderAttachments(sample);
     await loadSampleList(searchInput.value);
 }
@@ -1491,6 +1505,7 @@ async function uploadFiles(files, type) {
 
     // Capture the sample ID at the start to detect navigation during upload
     const uploadingSampleId = currentSampleId;
+    const uploadingDraft = originalData;
 
     const formData = new FormData();
     for (const file of files) {
@@ -1517,7 +1532,7 @@ async function uploadFiles(files, type) {
         }
 
         // Race condition guard: if user navigated away, don't modify the current form
-        if (currentSampleId !== uploadingSampleId) {
+        if (currentSampleId !== uploadingSampleId || originalData !== uploadingDraft) {
             console.log(`[uploadFiles] Skipped post-upload actions: uploaded to ${uploadingSampleId} but now viewing ${currentSampleId}`);
             showToast(t('messages.uploadSuccess'), 'success');
             return;
@@ -1719,6 +1734,8 @@ function renderEdxList(edxImages) {
 }
 
 async function moveEdx(edxId, direction) {
+    const sampleId = currentSampleId;
+    const draft = originalData;
     const cards = Array.from(edxList.querySelectorAll('.edx-card'));
     const currentIdx = cards.findIndex(c => c.dataset.edxId == edxId);
     if (currentIdx === -1) return;
@@ -1749,14 +1766,8 @@ async function moveEdx(edxId, direction) {
         });
         if (!resp.ok) throw new Error('Reorder failed');
 
-        // Re-render to update button states (first/last disabled)
-        if (currentSampleId) {
-            const sampleResp = await fetch(`/api/samples/${encodeURIComponent(currentSampleId)}`);
-            if (sampleResp.ok) {
-                const sample = await sampleResp.json();
-                originalData = JSON.parse(JSON.stringify(sample));
-                renderEdxList(sample.edx_images || []);
-            }
+        if (sampleId === currentSampleId && draft === originalData) {
+            await refreshAttachments(sampleId);
         }
     } catch (e) {
         console.error('EDX reorder failed:', e);

@@ -230,6 +230,14 @@ def reorder_samples():
     return jsonify({'success': True})
 
 
+def _sample_response(sample):
+    response = jsonify(sample)
+    response.set_etag(ai_chat.fingerprint(sample))
+    # 反向代理可能移除 ETag 或将其改为弱验证器，网页另取原始版本。
+    response.headers['X-Sample-Version'] = response.headers['ETag']
+    return response
+
+
 @app.route('/api/samples', methods=['POST'])
 def create_sample():
     data = request.get_json()
@@ -251,9 +259,7 @@ def create_sample():
 
     result = dict(sample)
     _sync_todo(result, None)
-    response = jsonify(result)
-    response.set_etag(ai_chat.fingerprint(sample))
-    return response, 201
+    return _sample_response(result), 201
 
 
 @app.route('/api/samples/<sample_id>', methods=['GET'])
@@ -265,8 +271,7 @@ def get_sample(sample_id):
         for collection in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
             for attachment in sample[collection]:
                 attachment.pop('filepath')
-    response = jsonify(sample)
-    response.set_etag(ai_chat.fingerprint(sample))
+    response = _sample_response(sample)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
 
@@ -287,7 +292,7 @@ def update_sample(sample_id):
         return jsonify({'error': '样品不存在'}), 404
 
     if request.if_match:
-        if not request.if_match.contains(ai_chat.fingerprint(existing)):
+        if not request.if_match.contains_weak(ai_chat.fingerprint(existing)):
             raise Conflict('样品已被修改，请保留草稿并重新打开样品后再保存')
         expected_sample = existing
 
@@ -315,9 +320,7 @@ def update_sample(sample_id):
 
     result = dict(sample)
     _sync_todo(result, existing)
-    response = jsonify(result)
-    response.set_etag(ai_chat.fingerprint(sample))
-    return response
+    return _sample_response(result)
 
 
 def _sync_todo(result, before):
@@ -455,7 +458,7 @@ def confirm_sample_chat():
     conversation_id = message['conversation_id']
     with models.transaction() as conn:
         chat_history.transition(message, 'pending', 'confirming', conn=conn)
-        proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id)
+        proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
         values = {'id': proposal['sample_id'], **proposal['changes']}
         creating = proposal['operation'] == 'create'
         if creating:
@@ -484,7 +487,7 @@ def undo_sample_chat():
     try:
         with models.transaction() as conn:
             chat_history.transition(message, 'saved', 'undoing', conn=conn)
-            receipt, current = ai_chat.confirmed_undo(data.get('token'), conversation_id)
+            receipt, current = ai_chat.confirmed_undo(data.get('token'), conversation_id, conn=conn)
             before = receipt['before']
             sample_id = receipt['sample_id']
             if before is None:

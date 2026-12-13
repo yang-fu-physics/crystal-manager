@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager, nullcontext
 import json
 import os
 import hashlib
+import re
 from pathlib import Path
 from datetime import datetime
 import config
@@ -233,7 +234,8 @@ has_pdf INTEGER DEFAULT 0,
 def get_sample_subfolder(sample_id: str, subtype: str) -> str:
     # 常用编号可读，其余编号使用独立目录，避免替换特殊字符和大小写折叠造成冲突。
     safe_id = sample_id
-    if not sample_id.isascii() or not sample_id.replace('-', '').isalnum() or sample_id != sample_id.upper():
+    if (not re.fullmatch(r"[A-Z0-9-]+", sample_id)
+            or re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[1-9]", sample_id)):
         safe_id = '~' + hashlib.sha256(sample_id.encode()).hexdigest()
     folder = os.path.join(config.UPLOAD_FOLDER, safe_id, subtype)
     os.makedirs(folder, exist_ok=True)
