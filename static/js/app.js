@@ -1490,8 +1490,9 @@ async function refreshAttachments(id, flag) {
             }
         }
         sampleETag = sampleVersion(resp);
+        // 另一份附件可能已入库但上传响应尚未返回，等标记齐全再清空。
+        pendingAttachmentFlags.clear();
     }
-    pendingAttachmentFlags.clear();
     renderAttachments(sample);
     await loadSampleList(searchInput.value);
 }

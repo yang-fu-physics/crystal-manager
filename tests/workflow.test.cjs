@@ -63,24 +63,32 @@ test('version survives a compressed response and absent headers never send null'
     }
 });
 
-test('parallel uploads preserve both measurement flags and the draft', async t => {
-    const w = await openEditor(t);
-    const sample = {id: 'A', has_edx: 0, has_xrd: 0};
-    let saved;
-    w.fetch = async (url, options = {}) => {
-        if (options.method === 'POST') sample['has_' + url.split('/').pop()] = 1;
-        if (options.method === 'PUT') saved = options;
-        const version = '"' + sample.has_edx + sample.has_xrd + '"';
-        return {ok: true, headers: {get: () => version}, json: async () => url.includes('?') ? [] : {...sample}};
-    };
-    await w.editor.selectSample('A', false);
-    w.editor.notes.value = 'draft';
-    await Promise.all(['edx', 'xrd'].map(type => w.editor.uploadFiles([new w.File(['a'], 'a.png')], type)));
-    await w.editor.saveSample();
-    assert.equal(saved.headers['If-Match'], '"11"');
-    const data = JSON.parse(saved.body);
-    assert.deepEqual([data.has_xrd, data.has_edx, data.notes], [1, 1, 'draft']);
-});
+for (const delay of [false, true]) {
+    test('parallel uploads preserve flags and draft, delayed XRD response: ' + delay, async t => {
+        const w = await openEditor(t);
+        const sample = {id: 'A', has_edx: 0, has_xrd: 0};
+        let saved, release;
+        w.fetch = async (url, options = {}) => {
+            if (options.method === 'POST') sample['has_' + url.split('/').pop()] = 1;
+            if (delay && url.endsWith('/xrd')) await new Promise(resolve => { release = resolve; });
+            if (options.method === 'PUT') saved = options;
+            const version = '"' + sample.has_edx + sample.has_xrd + '"';
+            return {ok: true, headers: {get: () => version}, json: async () => url.includes('?') ? [] : {...sample}};
+        };
+        await w.editor.selectSample('A', false);
+        w.editor.notes.value = 'draft';
+        const uploads = ['edx', 'xrd'].map(type => w.editor.uploadFiles([new w.File(['a'], 'a.png')], type));
+        if (delay) {
+            await uploads[0];
+            release();
+        }
+        await Promise.all(uploads);
+        await w.editor.saveSample();
+        assert.equal(saved.headers['If-Match'], '"11"');
+        const data = JSON.parse(saved.body);
+        assert.deepEqual([data.has_xrd, data.has_edx, data.notes], [1, 1, 'draft']);
+    });
+}
 
 test('EDX reorder cannot advance a stale draft or update a different sample', async t => {
     const w = await openEditor(t);
