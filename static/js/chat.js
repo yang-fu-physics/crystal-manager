@@ -464,6 +464,7 @@ function chatProposalCard(message) {
                 body: JSON.stringify({token: message.undo_token}),
             });
             if (data.deleted && currentSampleId === proposal.sample_id) {
+                selectionRequest++;
                 currentSampleId = null;
                 originalData = null;
                 isNewSample = true;

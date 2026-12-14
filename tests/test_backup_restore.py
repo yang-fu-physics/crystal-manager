@@ -346,3 +346,70 @@ def test_restore_cli_previews_chain_and_preserves_cancelled_targets(backup_store
     assert full.name in output and incremental.name in output
     assert '请先停止应用' in output and '已取消' in output
     assert Path(test_config.DATABASE_PATH).read_bytes() == before
+
+
+@pytest.mark.parametrize('kind', ['full', 'incremental'])
+def test_deletion_during_snapshot_cannot_publish_dangling_attachment(backup_store, upload, monkeypatch, kind):
+    models.create_sample({'id': 'A'})
+    file = upload('A/data/a.dat', b'1234')
+    attachment = models.add_data_file('A', file.name, str(file))
+    backup.run_full_backup()
+    before = Path(backup.MANIFEST_PATH).read_bytes()
+    copy = backup._copy_database
+
+    def delete_after_snapshot(*args):
+        copy(*args)
+        models.delete_data_file(attachment)
+
+    monkeypatch.setattr(backup, '_copy_database', delete_after_snapshot)
+    with pytest.raises(ValueError, match='a.dat'):
+        (backup.run_full_backup if kind == 'full' else backup.run_backup)()
+    assert Path(backup.MANIFEST_PATH).read_bytes() == before
+    assert len(backup.list_full_backups()) == 1 and not backup.list_backups()
+
+
+@pytest.mark.parametrize('corrupt', [b'', b'abcd'])
+def test_bad_incremental_checksum_preserves_live_data(backup_store, upload, corrupt):
+    backup.run_full_backup()
+    file = upload('a.dat', b'1234')
+    delta = Path(backup.run_backup())
+    (delta / 'files/a.dat').write_bytes(corrupt)
+    file.write_bytes(b'live')
+    with pytest.raises(ValueError, match='SHA-256'):
+        backup.restore_backup()
+    assert file.read_bytes() == b'live'
+
+
+@pytest.mark.parametrize('legacy_path', [r'C:\old\uploads\A\data\sample.dat', '/srv/old/uploads/A/data/sample.dat'])
+def test_moved_legacy_attachment_restores_to_new_location(backup_store, upload, legacy_path):
+    models.create_sample({'id': 'A'})
+    upload('A/data/sample.dat', b'measurement')
+    models.add_data_file('A', 'sample.dat', legacy_path)
+    backup.run_full_backup()
+    delta = Path(backup.run_backup())
+    target = backup_store / 'new' / 'files'
+    database = target.parent / 'samples.db'
+    backup.restore_backup(delta.name, target, database)
+    with closing(sqlite3.connect(database)) as conn:
+        restored = Path(conn.execute('SELECT filepath FROM data_files').fetchone()[0])
+    assert restored == target / 'A/data/sample.dat'
+    assert restored.read_bytes() == b'measurement'
+    assert models.get_sample('A')['data_files'][0]['filepath'] == legacy_path
+
+
+@pytest.mark.parametrize('incremental', [False, True])
+def test_recorded_custom_upload_root_survives_migration(backup_store, upload, monkeypatch, incremental):
+    monkeypatch.setattr(test_config, 'UPLOAD_FOLDER', str(backup_store / 'custom-source'))
+    models.create_sample({'id': 'A'})
+    path = upload('A/photo.jpg', b'original')
+    models.add_photo('A', 'photo.jpg', str(path))
+    backup.run_full_backup()
+    if incremental:
+        upload('A/photo.jpg', b'updated')
+        backup.run_backup()
+    target = backup_store / 'changed-root'
+    monkeypatch.setattr(test_config, 'UPLOAD_FOLDER', str(target))
+    backup.restore_backup()
+    restored = Path(models.get_sample('A')['photos'][0]['filepath'])
+    assert restored == target / 'A/photo.jpg'
+    assert restored.read_bytes() == (b'updated' if incremental else b'original')

@@ -2,11 +2,13 @@
 """Microsoft To Do 集成模块 — 烧制结束时间提醒"""
 
 import os
+from contextlib import closing
 import json
 import logging
 from datetime import datetime
 
 import msal
+from msal.exceptions import MsalError
 import requests as http_requests
 
 import config
@@ -57,7 +59,7 @@ def _get_msal_app():
 
 def is_configured():
     """检查是否已配置 MS Client ID 和 Secret"""
-    return bool(config.MS_CLIENT_ID and config.MS_CLIENT_SECRET)
+    return bool(getattr(config, "MS_CLIENT_ID", "") and getattr(config, "MS_CLIENT_SECRET", ""))
 
 
 def get_auth_url(state=None):
@@ -263,6 +265,11 @@ def delete_todo_task(token, list_id, task_id):
 # 高级接口: 创建或更新 To Do 任务
 # ============================================================
 
+# Graph 响应格式、授权配置和 MSAL 调用异常只影响提醒，不改变已经提交的样品结果。
+TODO_ERRORS = (http_requests.exceptions.RequestException, MsalError, OSError, ValueError,
+               KeyError, TypeError, AttributeError, RuntimeError)
+
+
 def create_or_update_todo(sample_id, sintering_end, db_module, target_product=""):
     """根据烧制结束时间创建或更新 Microsoft To Do 任务
 
@@ -275,14 +282,12 @@ def create_or_update_todo(sample_id, sintering_end, db_module, target_product=""
     Returns:
         (success: bool, message: str)
     """
-    if not is_connected():
-        return False, "未连接 Microsoft To Do"
-
-    token = get_access_token()
-    if not token:
-        return False, "Microsoft token 已过期，请重新授权"
-
     try:
+        if not is_connected():
+            return False, "未连接 Microsoft To Do"
+        token = get_access_token()
+        if not token:
+            return False, "Microsoft token 已过期，请重新授权"
         list_id = _get_default_task_list_id(token)
         if not list_id:
             return False, "未找到 To Do 任务列表"
@@ -308,29 +313,30 @@ def create_or_update_todo(sample_id, sintering_end, db_module, target_product=""
 
         return True, "已同步到 Microsoft To Do"
 
-    except Exception as e:
-        logger.error(f"同步 To Do 失败: {e}")
-        return False, f"同步失败: {str(e)}"
+    except TODO_ERRORS:
+        logger.exception("样品 %s 的 To Do 同步失败", sample_id)
+        return False, "样品已保存，但 To Do 同步失败，请检查提醒"
+
 
 def remove_sample_todo(sample_id, db_module):
     """撤销新建或新增烧制时间时，取消已同步的提醒。"""
     existing = db_module.get_todo_task(sample_id)
     if existing is None:
         return True, ''
-    if not is_connected():
-        return False, '样品已撤销，但未连接 Microsoft To Do，请手动取消该样品的提醒'
-    token = get_access_token()
-    if not token:
-        return False, '样品已撤销，但 Microsoft token 已过期，请手动取消该样品的提醒'
     try:
+        if not is_connected():
+            return False, '样品已撤销，但未连接 Microsoft To Do，请手动取消该样品的提醒'
+        token = get_access_token()
+        if not token:
+            return False, '样品已撤销，但 Microsoft token 已过期，请手动取消该样品的提醒'
         list_id = _get_default_task_list_id(token)
         if not list_id:
             return False, '样品已撤销，但未找到 To Do 任务列表，请手动取消该样品的提醒'
         delete_todo_task(token, list_id, existing['task_id'])
-    except http_requests.exceptions.RequestException as exc:
-        logger.error('撤销后取消 To Do 提醒失败: %s', exc)
-        return False, f'样品已撤销，但取消 To Do 提醒失败: {exc}'
-    db_module.delete_todo_task(sample_id)
+    except TODO_ERRORS:
+        logger.exception("撤销样品 %s 后取消 To Do 提醒失败", sample_id)
+        return False, '样品已撤销，但取消 To Do 提醒失败，请手动检查提醒'
+    db_module.delete_todo_task(sample_id, existing['task_id'])
     return True, '已取消 Microsoft To Do 提醒'
 
 
@@ -343,36 +349,30 @@ def sync_growing_tasks(db_module):
     list_id = _get_default_task_list_id(token)
     if not list_id: return newly_completed
 
-    conn = db_module.get_db()
-    try:
-        growing_samples = conn.execute("SELECT id FROM samples WHERE is_successful=3").fetchall()
-        for row in growing_samples:
-            sample_id = row['id']
-            task_row = conn.execute("SELECT task_id FROM todo_tasks WHERE sample_id=?", (sample_id,)).fetchone()
-            if task_row:
-                task_id = task_row['task_id']
-                try:
-                    headers = {"Authorization": f"Bearer {token}"}
-                    resp = http_requests.get(
-                        f"{GRAPH_BASE}/me/todo/lists/{list_id}/tasks/{task_id}",
-                        headers=headers,
-                        timeout=10,
-                    )
-                    if resp.status_code == 200:
-                        task_data = resp.json()
-                        if task_data.get("status") == "completed":
-                            # 任务已完成，自动更新状态为 4 (生长完成)
-                            conn.execute("UPDATE samples SET is_successful=4 WHERE id=?", (sample_id,))
-                            newly_completed.append(sample_id)
-                            logger.info(f"Sample {sample_id} status auto-updated to 'Done' (4) because To Do task is completed.")
-                except Exception as e:
-                    logger.warning(f"Failed to check task status for sample {sample_id}: {e}")
-        conn.commit()
-    except Exception as e:
-        logger.error(f"Error during sync_growing_tasks: {e}")
-    finally:
-        conn.close()
-        
+    with closing(db_module.get_db()) as conn:
+        tasks = conn.execute(
+            """SELECT s.id, t.task_id FROM samples s JOIN todo_tasks t ON t.sample_id=s.id
+               WHERE s.is_successful=3""").fetchall()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    for sample_id, task_id in tasks:
+        try:
+            resp = http_requests.get(
+                f"{GRAPH_BASE}/me/todo/lists/{list_id}/tasks/{task_id}", headers=headers, timeout=10)
+            if resp.status_code != 200 or resp.json().get("status") != "completed":
+                continue
+        except (http_requests.exceptions.RequestException, ValueError, AttributeError):
+            logger.exception("查询样品 %s 的 To Do 状态失败", sample_id)
+            continue
+
+        # 网络请求期间不持有数据库写锁，写回前再次确认任务仍属于这个样品。
+        with db_module.transaction() as conn:
+            updated = conn.execute(
+                """UPDATE samples SET is_successful=4 WHERE id=? AND is_successful=3
+                   AND EXISTS (SELECT 1 FROM todo_tasks WHERE sample_id=? AND task_id=?)""",
+                (sample_id, sample_id, task_id))
+            if updated.rowcount:
+                newly_completed.append(sample_id)
     return newly_completed
 
 # ============================================================

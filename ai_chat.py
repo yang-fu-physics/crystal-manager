@@ -231,7 +231,7 @@ def prepare_change(operation, sample_id, changes, conversation_id):
             'token': signer().dumps(proposal)}
 
 
-def confirmed_change(token, conversation_id):
+def confirmed_change(token, conversation_id, *, conn=None):
     if not isinstance(token, str):
         raise BadRequest('缺少待确认方案')
     try:
@@ -240,7 +240,7 @@ def confirmed_change(token, conversation_id):
         raise BadRequest('方案已过期或被修改，请重新生成') from exc
     if proposal['conversation_id'] != conversation_id:
         raise BadRequest('方案不属于此会话')
-    current = models.get_sample(proposal['sample_id'])
+    current = models.get_sample(proposal['sample_id'], conn=conn)
     if fingerprint(current) != proposal['version']:
         raise Conflict('样品已发生变化，请读取最新数据后重新生成方案')
     return proposal, current
@@ -254,7 +254,7 @@ def undo_token(before, after, conversation_id):
     })
 
 
-def confirmed_undo(token, conversation_id):
+def confirmed_undo(token, conversation_id, *, conn=None):
     if not isinstance(token, str):
         raise BadRequest('缺少撤销凭据')
     try:
@@ -263,7 +263,7 @@ def confirmed_undo(token, conversation_id):
         raise BadRequest('撤销凭据已过期或被修改') from exc
     if receipt['conversation_id'] != conversation_id:
         raise BadRequest('撤销凭据不属于此会话')
-    current = models.get_sample(receipt['sample_id'])
+    current = models.get_sample(receipt['sample_id'], conn=conn)
     if fingerprint(current) != receipt['version']:
         raise Conflict('样品已发生变化或已经撤销，不能撤销这次保存')
     return receipt, current
