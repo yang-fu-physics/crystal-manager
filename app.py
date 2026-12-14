@@ -199,12 +199,42 @@ def index():
 def list_samples():
     query = request.args.get('q', '').strip()
     sort_mode = request.args.get('sort', 'date').strip()
-    samples = models.get_all_samples(query if query else None, sort_mode=sort_mode)
+    samples = models.get_all_samples(query or None, sort_mode=sort_mode,
+                                     family=request.args.get('family', '').strip(),
+                                     dopant=request.args.get('dopant', '').strip(),
+                                     tag=request.args.get('tag', '').strip())
     
     # 添加禁用缓存的 Header，防止浏览器缓存旧数据
     response = jsonify(samples)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
+
+@app.post('/api/families/rename')
+def rename_family():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise BadRequest('请提供体系名称')
+    source = models.family_name(data.get('source'))
+    target = models.family_name(data.get('target'))
+    if not source or not target or source == target:
+        raise BadRequest('原体系和新体系不能为空或相同')
+    with models.transaction() as conn:
+        counts = dict(conn.execute('SELECT family, count(*) FROM samples WHERE family IN (?, ?) GROUP BY family',
+                                   (source, target)))
+        if source not in counts or (target in counts and data.get('merge') is not True):
+            raise Conflict('体系已变化，请刷新并确认是否合并')
+        if counts[source] != data.get('source_count') or counts.get(target, 0) != data.get('target_count'):
+            raise Conflict('样品数量已变化，请刷新后重新确认')
+        # Only advance the initiating editor's version if its draft was current.
+        active = data.get('sample_id')
+        sample = models.get_sample(active, conn=conn) if isinstance(active, str) and request.if_match else None
+        conn.execute('UPDATE samples SET family=?, updated_at=? WHERE family=?',
+                     (target, config.get_local_now().isoformat(), source))
+        response = jsonify(changed=counts[source])
+        if sample and sample['family'] == source and request.if_match.contains_weak(ai_chat.fingerprint(sample)):
+            _set_sample_version(response, models.get_sample(active, conn=conn))
+    return response
+
 
 @app.route('/api/samples/sync_todo', methods=['POST'])
 def sync_todo():
@@ -244,6 +274,7 @@ def create_sample():
     if not data or not data.get('id'):
         return jsonify({'error': '样品编号不能为空'}), 400
 
+    models.normalize_classification(data)
     for field in ('growth_method', 'actual_product'):
         if field in data and (not isinstance(data[field], str) or len(data[field]) > 20000):
             raise BadRequest(f'{field} 必须是长度不超过 20000 的文本')
@@ -313,6 +344,7 @@ def update_sample(sample_id):
     if not data:
         return jsonify({'error': '无效数据'}), 400
 
+    models.normalize_classification(data)
     for field in ('growth_method', 'actual_product'):
         if field in data and (not isinstance(data[field], str) or len(data[field]) > 20000):
             raise BadRequest(f'{field} 必须是长度不超过 20000 的文本')

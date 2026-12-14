@@ -28,7 +28,7 @@ TEXT_FIELDS = (
     'results', 'results_en', 'notes',
 )
 FLAG_FIELDS = ('has_electric', 'has_magnetic', 'has_specific_heat', 'has_xrd', 'has_edx', 'has_pdf')
-STORED_FIELDS = (*TEXT_FIELDS, *FLAG_FIELDS, 'element_ratios', 'actual_masses',
+STORED_FIELDS = (*TEXT_FIELDS, *FLAG_FIELDS, 'family', 'dopants', 'tags', 'element_ratios', 'actual_masses',
                  'sintering_start', 'sintering_duration', 'sintering_end')
 CHANGE_PROPERTIES = {
     **{key: {'type': 'string'} for key in TEXT_FIELDS},

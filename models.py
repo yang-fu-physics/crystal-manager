@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from datetime import datetime
 import config
+from molmass_data import elenmentsmasstable
+from werkzeug.exceptions import BadRequest
 
 
 def get_db():
@@ -152,9 +154,14 @@ has_pdf INTEGER DEFAULT 0,
 
     # Growth method and observed product are independent of existing text fields.
     sample_columns = {row['name'] for row in cursor.execute('PRAGMA table_info(samples)')}
-    for field in ('growth_method', 'actual_product'):
+    for field in ('growth_method', 'actual_product', 'family'):
         if field not in sample_columns:
             cursor.execute(f"ALTER TABLE samples ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+
+    if 'dopants' not in sample_columns:
+        cursor.execute("ALTER TABLE samples ADD COLUMN dopants TEXT")
+    if 'tags' not in sample_columns:
+        cursor.execute("ALTER TABLE samples ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
 
     # Dynamic migration for bilingual growth process
     try:
@@ -251,6 +258,9 @@ def sample_to_dict(row):
     if row is None:
         return None
     d = dict(row)
+    d['tags'] = json.loads(d['tags'])
+    if d['dopants'] is not None:
+        d['dopants'] = json.loads(d['dopants'])
     # 解析 JSON 字段
     for key in ['element_ratios', 'actual_masses']:
         if d.get(key):
@@ -263,7 +273,32 @@ def sample_to_dict(row):
     return d
 
 
-def get_all_samples(query=None, sort_mode='date'):
+def family_name(value):
+    if not isinstance(value, str) or value.strip() == 'unclassified':
+        raise BadRequest('体系名必须是文本，unclassified 为保留值')
+    return value.strip()
+
+
+def normalize_classification(data):
+    if 'family' in data:
+        data['family'] = family_name(data['family'])
+    for key in ('tags', 'dopants'):
+        if key not in data or (key == 'dopants' and data[key] is None):
+            continue
+        values = data[key]
+        if not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values):
+            raise BadRequest(f'{key} 必须是非空字符串组成的数组')
+        values = [v.strip() for v in values]
+        if key == 'dopants':
+            symbols = {v.capitalize() for v in values}
+            if not symbols.issubset(elenmentsmasstable):
+                raise BadRequest('请填写有效的掺杂元素符号')
+            data[key] = sorted(symbols)
+        else:
+            data[key] = list(dict.fromkeys(values))
+
+
+def get_all_samples(query=None, sort_mode='date', *, family='', dopant='', tag=''):
     """获取所有样品，支持搜索和排序
     sort_mode: 'date' - 按时间排序, 'manual' - 按手动排序
     """
@@ -271,27 +306,35 @@ def get_all_samples(query=None, sort_mode='date'):
     DATE_ORDER = "ORDER BY COALESCE(NULLIF(s.sintering_start, ''), s.created_at) DESC, s.created_at DESC"
     MANUAL_ORDER = "ORDER BY s.sort_order ASC, s.created_at DESC"
     ORDER_CLAUSE = MANUAL_ORDER if sort_mode == 'manual' else DATE_ORDER
-    conn = get_db()
-    try:
-        if query:
-            q = f"%{query}%"
-            rows = conn.execute(
-                f"""SELECT s.*, 
-                    EXISTS(SELECT 1 FROM xrd_images x WHERE x.sample_id = s.id) as has_xrd_images,
-                    EXISTS(SELECT 1 FROM edx_images e WHERE e.sample_id = s.id) as has_edx_images
-                   FROM samples s
-                   WHERE s.id LIKE ? OR s.target_product LIKE ? OR s.notes LIKE ? OR s.results LIKE ? OR s.results_en LIKE ? OR s.growth_process LIKE ? OR s.growth_process_en LIKE ? OR s.growth_method LIKE ? OR s.actual_product LIKE ?
-                   {ORDER_CLAUSE}""",
-                (q, q, q, q, q, q, q, q, q)
-            ).fetchall()
-        else:
-            rows = conn.execute(f"""SELECT s.*,
-                    EXISTS(SELECT 1 FROM xrd_images x WHERE x.sample_id = s.id) as has_xrd_images,
-                    EXISTS(SELECT 1 FROM edx_images e WHERE e.sample_id = s.id) as has_edx_images
-                   FROM samples s {ORDER_CLAUSE}""").fetchall()
-    finally:
-        conn.close()
-        
+    conditions = []
+    params = []
+    if query:
+        fields = ('id', 'target_product', 'notes', 'results', 'results_en', 'growth_process',
+                  'growth_process_en', 'growth_method', 'actual_product', 'family', 'dopants', 'tags')
+        conditions.append('(' + ' OR '.join(f's.{key} LIKE ?' for key in fields) + ')')
+        params.extend([f'%{query}%'] * len(fields))
+    if family:
+        conditions.append('s.family = ?')
+        params.append('' if family == 'unclassified' else family)
+    if dopant == 'unclassified':
+        conditions.append('s.dopants IS NULL')
+    elif dopant == 'undoped':
+        conditions.append('json_array_length(s.dopants) = 0')
+    elif dopant == 'multi':
+        conditions.append('json_array_length(s.dopants) >= 2')
+    elif dopant:
+        conditions.append('EXISTS (SELECT 1 FROM json_each(s.dopants) WHERE value = ?)')
+        params.append(dopant.capitalize())
+    if tag:
+        conditions.append('EXISTS (SELECT 1 FROM json_each(s.tags) WHERE value = ?)')
+        params.append(tag)
+    where = 'WHERE ' + ' AND '.join(conditions) if conditions else ''
+    with closing(get_db()) as conn:
+        rows = conn.execute(f"""SELECT s.*,
+                EXISTS(SELECT 1 FROM xrd_images x WHERE x.sample_id = s.id) as has_xrd_images,
+                EXISTS(SELECT 1 FROM edx_images e WHERE e.sample_id = s.id) as has_edx_images
+                FROM samples s {where} {ORDER_CLAUSE}""", params).fetchall()
+
     samples = []
     for r in rows:
         d = sample_to_dict(r)
@@ -347,9 +390,9 @@ def create_sample(data, *, conn=None):
             """INSERT INTO samples (id, target_product, is_successful, has_electric, has_magnetic, has_specific_heat, has_xrd, has_edx, has_pdf, growth_process, growth_process_en,
                element_ratios, actual_masses, notes, results, results_en,
                sintering_start, sintering_duration, sintering_end,
-               growth_method, actual_product,
+               growth_method, actual_product, family, dopants, tags,
                created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 data['id'],
                 data.get('target_product', ''),
@@ -372,6 +415,9 @@ def create_sample(data, *, conn=None):
                 data.get('sintering_end', ''),
                 data.get('growth_method', ''),
                 data.get('actual_product', ''),
+                data.get('family', ''),
+                json.dumps(data['dopants']) if data.get('dopants') is not None else None,
+                json.dumps(data.get('tags', []), ensure_ascii=False),
                 now, now
             )
         )
@@ -397,10 +443,15 @@ def update_sample(sample_id, data, expected_sample=None, *, conn=None):
             """UPDATE samples SET id=?, target_product=?, is_successful=?, has_electric=?, has_magnetic=?, has_specific_heat=?, has_xrd=?, has_edx=?, has_pdf=?, growth_process=?, growth_process_en=?,
                element_ratios=?, actual_masses=?, notes=?, results=?, results_en=?,
                sintering_start=?, sintering_duration=?, sintering_end=?,
-               growth_method=COALESCE(?, growth_method), actual_product=COALESCE(?, actual_product), updated_at=?
+               growth_method=COALESCE(?, growth_method), actual_product=COALESCE(?, actual_product),
+               family=COALESCE(?, family), dopants=CASE WHEN ? THEN ? ELSE dopants END,
+               tags=COALESCE(?, tags), updated_at=?
                WHERE id=?""",
             (new_id, data.get('target_product', ''), data.get('status', 2), data.get('has_electric', 0), data.get('has_magnetic', 0), data.get('has_specific_heat', 0), data.get('has_xrd', 0), data.get('has_edx', 0),
-        data.get('has_pdf', 0), data.get('growth_process', ''), data.get('growth_process_en', ''), json.dumps(data.get('element_ratios', []), ensure_ascii=False), json.dumps(data.get('actual_masses', []), ensure_ascii=False), data.get('notes', ''), data.get('results', ''), data.get('results_en', ''), data.get('sintering_start', ''), data.get('sintering_duration', None), data.get('sintering_end', ''), data.get('growth_method'), data.get('actual_product'), now, sample_id)
+        data.get('has_pdf', 0), data.get('growth_process', ''), data.get('growth_process_en', ''), json.dumps(data.get('element_ratios', []), ensure_ascii=False), json.dumps(data.get('actual_masses', []), ensure_ascii=False), data.get('notes', ''), data.get('results', ''), data.get('results_en', ''), data.get('sintering_start', ''), data.get('sintering_duration', None), data.get('sintering_end', ''), data.get('growth_method'), data.get('actual_product'),
+             data.get('family'), 'dopants' in data,
+             json.dumps(data['dopants']) if data.get('dopants') is not None else None,
+             json.dumps(data['tags'], ensure_ascii=False) if 'tags' in data else None, now, sample_id)
         )
 
         if new_id != sample_id:
