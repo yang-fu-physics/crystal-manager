@@ -273,10 +273,18 @@ def sample_to_dict(row):
     return d
 
 
+MAX_FAMILY_LENGTH = 120
+MAX_TAG_LENGTH = 60
+MAX_TAGS = 50
+
+
 def family_name(value):
     if not isinstance(value, str) or value.strip() == 'unclassified':
         raise BadRequest('体系名必须是文本，unclassified 为保留值')
-    return value.strip()
+    value = value.strip()
+    if len(value) > MAX_FAMILY_LENGTH:
+        raise BadRequest(f'体系名最多 {MAX_FAMILY_LENGTH} 个字符')
+    return value
 
 
 def normalize_classification(data):
@@ -295,6 +303,8 @@ def normalize_classification(data):
                 raise BadRequest('请填写有效的掺杂元素符号')
             data[key] = sorted(symbols)
         else:
+            if len(values) > MAX_TAGS or any(len(v) > MAX_TAG_LENGTH for v in values):
+                raise BadRequest(f'最多 {MAX_TAGS} 个标签，每个标签最多 {MAX_TAG_LENGTH} 个字符')
             data[key] = list(dict.fromkeys(values))
 
 

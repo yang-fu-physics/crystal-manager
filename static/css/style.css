@@ -2334,7 +2334,7 @@ body:has(.sidebar.open, .sidebar.is-fullscreen) #aiChatToggle { display: none; }
 #undoped[aria-pressed=true]::before { content: '✓'; }
 #undoped[aria-pressed=true], .chip-box .element-chip, .sample-meta .family-mark { color: #5844be; background: #efecff; }
 .sample-meta { display: none; }
-.is-fullscreen .sample-meta { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 10px; }
+.is-fullscreen .sample-meta:not(:empty) { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 10px; }
 .sample-meta span { font-size: 14px; padding: 2px 7px; border-radius: 5px; overflow-wrap: anywhere; }
 .sample-meta .dopant-mark { color: #14628c; background: #e0f3fc; }
 .is-fullscreen .sidebar-header { flex-flow: row wrap; align-items: center; }

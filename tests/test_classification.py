@@ -36,7 +36,7 @@ def test_invalid_classification(client, data):
     assert client.post('/api/samples', json={'id': 'A', **data}).status_code == 400
 
 
-def test_rename_requires_current_counts_and_explicit_merge(client):
+def test_rename_requires_current_counts_and_explicit_merge(client, monkeypatch):
     models.create_sample({'id': 'A', 'family': 'old', 'tags': ['x']})
     models.create_sample({'id': 'B', 'family': 'new'})
     headers = {'If-Match': client.get('/api/samples/A').headers['X-Sample-Version']}
@@ -46,9 +46,24 @@ def test_rename_requires_current_counts_and_explicit_merge(client):
     assert client.post(route, json=payload).status_code == 409
     assert client.post(route, json=dict(payload, merge=True, source_count=2)).status_code == 409
     assert models.get_sample('A')['family'] == 'old'
+    later = test_config.get_local_now().replace(year=2026)
+    monkeypatch.setattr(test_config, 'get_local_now', lambda: later)
     result = client.post(route, headers=headers, json=dict(payload, merge=True))
-    assert result.get_json() == {'changed': 1}
+    assert result.get_json() == {'changed': 1, 'updated_at': later.isoformat()}
+    assert models.get_sample('A')['updated_at'] == later.isoformat()
     assert models.get_sample('A')['tags'] == ['x']
     assert client.put('/api/samples/A', headers=headers, json={'family': 'old'}).status_code == 409
     assert client.put('/api/samples/A', headers={'If-Match': result.headers['X-Sample-Version']},
                       json={'notes': 'draft'}).get_json()['family'] == 'new'
+
+
+def test_classification_limits_apply_to_creation_update_and_rename(client):
+    tags = [str(i).zfill(60) for i in range(50)]
+    family = '材' * 120
+    assert client.post('/api/samples', json=dict(id='A', family=family, tags=tags)).status_code == 201
+    for payload in [dict(family=family + '1'), dict(tags=tags + [' extra ']), dict(tags=['名' * 61])]:
+        assert client.put('/api/samples/A', json=payload).status_code == 400
+    rename = dict(source=family, target=family + '1', source_count=1, target_count=0)
+    assert client.post('/api/families/rename', json=rename).status_code == 400
+    assert models.get_sample('A')['tags'] == tags
+    assert models.get_sample('A')['family'] == family

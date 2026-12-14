@@ -32,10 +32,13 @@ FLAG_FIELDS = ('has_electric', 'has_magnetic', 'has_specific_heat', 'has_xrd', '
 STORED_FIELDS = (*TEXT_FIELDS, *FLAG_FIELDS, 'family', 'dopants', 'tags', 'element_ratios', 'actual_masses',
                  'sintering_start', 'sintering_duration', 'sintering_end')
 CHANGE_PROPERTIES = {
-    'family': {'type': 'string', 'description': 'One parent material system, empty string clears it.'},
+    'family': {'type': 'string', 'maxLength': models.MAX_FAMILY_LENGTH,
+               'description': 'One parent material system, empty string clears it.'},
     'dopants': {'type': ['array', 'null'], 'items': {'type': 'string'},
                 'description': 'Explicit dopant symbols only. null = unknown, [] = confirmed undoped.'},
-    'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Complete list of custom labels.'},
+    'tags': {'type': 'array', 'maxItems': models.MAX_TAGS,
+             'items': {'type': 'string', 'maxLength': models.MAX_TAG_LENGTH},
+             'description': 'Complete list of custom labels.'},
     **{key: {'type': 'string'} for key in TEXT_FIELDS},
     **{key: {'type': 'integer', 'minimum': 0, 'maximum': 1, 'description': '0 = no, 1 = yes'} for key in FLAG_FIELDS},
     'status': {'type': 'integer', 'minimum': 0, 'maximum': 4,

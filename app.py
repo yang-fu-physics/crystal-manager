@@ -228,9 +228,9 @@ def rename_family():
         # Only advance the initiating editor's version if its draft was current.
         active = data.get('sample_id')
         sample = models.get_sample(active, conn=conn) if isinstance(active, str) and request.if_match else None
-        conn.execute('UPDATE samples SET family=?, updated_at=? WHERE family=?',
-                     (target, config.get_local_now().isoformat(), source))
-        response = jsonify(changed=counts[source])
+        updated_at = config.get_local_now().isoformat()
+        conn.execute('UPDATE samples SET family=?, updated_at=? WHERE family=?', (target, updated_at, source))
+        response = jsonify(changed=counts[source], updated_at=updated_at)
         if sample and sample['family'] == source and request.if_match.contains_weak(ai_chat.fingerprint(sample)):
             _set_sample_version(response, models.get_sample(active, conn=conn))
     return response

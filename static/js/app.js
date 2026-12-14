@@ -355,6 +355,7 @@ const dopantButton = document.getElementById('byDopant');
 const filterMenu = document.getElementById('classificationMenu');
 const familyDialog = document.getElementById('familyDialog');
 let familyFilter = '', dopantFilter = '';
+let menuAnchor;
 let catalog = [];
 let listRequest = 0;
 let chipValues = {dopants: null, tags: []};
@@ -418,25 +419,38 @@ function addChip(key) {
     return true;
 }
 
+function byFrequency([a, countA], [b, countB]) {
+    return countB - countA || a.localeCompare(b);
+}
+
 function familyOptions(samples) {
     const counts = new Map();
-    for (const s of samples) {
-        const key = s.family || 'unclassified';
-        counts.set(key, (counts.get(key) || 0) + 1);
+    let unknown = 0;
+    for (const {family} of samples) {
+        if (family) counts.set(family, (counts.get(family) || 0) + 1);
+        else unknown++;
     }
-    return new Map([['', samples.length], ...Array.from(counts).sort((a, b) => b[1] - a[1])]);
+    const options = new Map([['', samples.length]]);
+    for (const [key, n] of [...counts].sort(byFrequency)) options.set(key, n);
+    if (unknown) options.set('unclassified', unknown);
+    return options;
 }
 
 function dopantOptions(samples) {
-    const counts = new Map([['', samples.length], ['unclassified', 0], ['undoped', 0]]);
-    let multi = 0;
+    const counts = new Map();
+    let unknown = 0, undoped = 0, multi = 0;
     for (const {dopants} of samples) {
-        if (dopants?.length > 1) multi++;
-        const keys = dopants?.length ? dopants : [dopants ? 'undoped' : 'unclassified'];
-        for (const key of keys) counts.set(key, (counts.get(key) || 0) + 1);
+        if (!dopants) unknown++;
+        else if (!dopants.length) undoped++;
+        else if (dopants.length > 1) multi++;
+        for (const key of dopants || []) counts.set(key, (counts.get(key) || 0) + 1);
     }
-    counts.set('multi', multi);
-    return new Map([...counts].filter(([key, n]) => !key || n));
+    const options = new Map([['', samples.length]]);
+    if (unknown) options.set('unclassified', unknown);
+    if (undoped) options.set('undoped', undoped);
+    for (const [key, n] of [...counts].sort(byFrequency)) options.set(key, n);
+    if (multi) options.set('multi', multi);
+    return options;
 }
 
 function matchesFamily(s, family) {
@@ -470,7 +484,8 @@ function showFilterMenu(button) {
     filterMenu.replaceChildren();
     let firstElement = true;
     for (const [key, count] of options) {
-        if (!family && (key === 'multi' || (firstElement && Object.hasOwn(allElements, key)))) {
+        const isElement = !family && !['', 'unclassified', 'undoped', 'multi'].includes(key);
+        if ((!family && key === 'multi') || (firstElement && isElement)) {
             filterMenu.append(document.createElement('hr'));
             firstElement = false;
         }
@@ -493,6 +508,7 @@ function showFilterMenu(button) {
 }
 
 function positionMenu(button) {
+    menuAnchor = button;
     const rect = button.getBoundingClientRect();
     const width = Math.min(innerWidth - 24, Math.max(210, rect.width));
     const left = button === dopantButton && innerWidth <= 600 ? rect.right - width : rect.left;
@@ -549,7 +565,13 @@ function bindClassification() {
     for (const key of ['tags', 'dopants']) {
         const input = document.getElementById(key);
         input.parentNode.onclick = event => {
-            if (event.target !== input.parentNode && !event.target.closest('.add-chip')) return;
+            const plus = event.target.closest('.add-chip');
+            if (!plus && event.target !== input.parentNode) return;
+            if (plus && input.value.trim()) {
+                filterMenu.hidden = true;
+                addChip(key);
+                return;
+            }
             input.focus();
             suggestChips(input);
         };
@@ -563,10 +585,15 @@ function bindClassification() {
         input.oninput = input.onclick = () => suggestChips(input);
     }
     for (const button of [familyButton, dopantButton]) {
-        button.onclick = () => showFilterMenu(button);
+        button.onclick = () => {
+            if (!filterMenu.hidden && menuAnchor === button) filterMenu.hidden = true;
+            else showFilterMenu(button);
+        };
     }
     document.addEventListener('pointerdown', event => {
-        if (!filterMenu.contains(event.target)) filterMenu.hidden = true;
+        if (filterMenu.hidden || filterMenu.contains(event.target)) return;
+        if ((menuAnchor === familyButton || menuAnchor === dopantButton) && menuAnchor.contains(event.target)) return;
+        filterMenu.hidden = true;
     });
     window.addEventListener('resize', () => filterMenu.hidden = true);
     document.addEventListener('scroll', event => {
@@ -625,7 +652,12 @@ function manageFamilies() {
     }
 
     function confirmFamily(source, target) {
-        const n = counts.get(source), m = counts.get(target) || 0;
+        const current = familyOptions(catalog);
+        if (!current.has(source)) {
+            manageFamilies();
+            return;
+        }
+        const n = current.get(source), m = current.get(target) || 0;
         const operation = classificationText(m ? 'merge' : 'rename');
         title.textContent = classificationText('confirm', operation);
         error.textContent = '';
@@ -645,13 +677,18 @@ function manageFamilies() {
                     body: JSON.stringify({source, target, merge: !!m, source_count: n, target_count: m, sample_id: currentSampleId})
                 });
                 const result = await response.json();
-                if (!response.ok) {
+                if (response.status === 409) {
                     await loadSampleList(searchInput.value, true);
-                    throw new Error(result.error);
+                    if (!familyDialog.open || !confirm.isConnected) return;
+                    confirmFamily(source, target);
+                    error.textContent = result.error;
+                    return;
                 }
+                if (!response.ok) throw new Error(result.error);
                 if (original === originalData && version === sampleETag && sampleVersion(response)) {
                     if (familyInput.value === source) familyInput.value = target;
                     original.family = target;
+                    original.updated_at = result.updated_at;
                     sampleETag = sampleVersion(response);
                 }
                 if (familyFilter === source) familyFilter = target;

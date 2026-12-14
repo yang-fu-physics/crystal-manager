@@ -200,9 +200,11 @@ test('initial language render works before the first export and with no samples'
     assert.equal(w.document.querySelector('.export-selection-empty').hidden, false);
 });
 
-test('family rename keeps an unsaved draft and uses the returned version', async t => {
+for (const [type, flag, filename] of [
+    ['xrd', 'has_xrd', 'x.png'], ['edx', 'has_edx', 'e.png'], ['otherfiles', 'has_pdf', 'a.pdf'],
+]) test(`family rename then ${type} upload preserves the draft and advances the version`, async t => {
     const w = await openEditor(t);
-    const sample = {id: 'B', family: 'Old', tags: [], dopants: null, notes: 'saved'};
+    const sample = {id: 'B', family: 'Old', tags: [], dopants: null, notes: 'saved', updated_at: 't1', [flag]: 0};
     const el = id => w.document.getElementById(id);
     const dialog = el('familyDialog');
     dialog.showModal = () => { dialog.open = true; };
@@ -210,9 +212,14 @@ test('family rename keeps an unsaved draft and uses the returned version', async
     const writes = [];
     w.fetch = async (url, options = {}) => {
         if (options.body) writes.push(options);
-        if (url === '/api/families/rename') sample.family = 'New';
-        return {ok: true, headers: {get: () => '"' + sample.family + '"'},
-            json: async () => url.includes('?') ? [sample] : sample};
+        if (url === '/api/families/rename') {
+            sample.family = 'New';
+            sample.updated_at = 't2';
+            return {ok: true, headers: {get: () => '"New"'}, json: async () => ({changed: 1, updated_at: 't2'})};
+        }
+        if (url.endsWith('/' + type)) sample[flag] = 1;
+        return {ok: true, headers: {get: () => sample[flag] ? '"uploaded"' : '"Old"'},
+            json: async () => url.includes('?') ? [sample] : {...sample}};
     };
     w.editor.bindClassification();
     await w.editor.loadSampleList();
@@ -227,8 +234,94 @@ test('family rename keeps an unsaved draft and uses the returned version', async
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(el('family').value, 'New');
     assert.equal(w.editor.notes.value, 'draft');
+    await w.editor.uploadFiles([new w.File(['data'], filename)], type);
     await w.editor.saveSample();
     assert.equal(writes[0].headers['If-Match'], '"Old"');
-    assert.equal(writes[1].headers['If-Match'], '"New"');
-    assert.equal(JSON.parse(writes[1].body).notes, 'draft');
+    assert.equal(writes[2].headers['If-Match'], '"uploaded"');
+    assert.equal(JSON.parse(writes[2].body)[flag], 1);
+    assert.equal(JSON.parse(writes[2].body).notes, 'draft');
+});
+
+
+test('a count conflict rebuilds the confirmation, then returns to management if the source disappears', async t => {
+    const w = await openEditor(t);
+    const dialog = w.document.getElementById('familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    const requests = [];
+    let rows = [{id: '1', family: 'A'}];
+    w.fetch = async (url, options) => {
+        if (url !== '/api/families/rename') return {ok: true, json: async () => rows};
+        requests.push(JSON.parse(options.body));
+        rows = requests.length === 1 ? [...rows, {id: '2', family: 'A'}, {id: '3', family: 'B'}] :
+            [{id: '3', family: 'B'}];
+        return {ok: false, status: 409, json: async () => ({error: 'changed'})};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    w.document.getElementById('manageFamilies').click();
+    dialog.querySelector('.family-action button').click();
+    dialog.querySelector('input').value = 'B';
+    const next = () => dialog.querySelector('footer button:last-child').click();
+    next();
+    next();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.deepEqual([...dialog.querySelectorAll('.family-merge small')].map(e => e.textContent),
+        ['2 个样品', '1 个样品', '3 个样品']);
+    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+    next();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests[1].merge, true);
+    assert.equal(requests[1].source_count, 2);
+    assert.equal(requests[1].target_count, 1);
+    assert.equal(dialog.querySelector('.family-action strong').textContent, 'B');
+    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+});
+
+test('plus adds typed text, falls back to suggestions on empty and keeps invalid input', async t => {
+    const w = await openEditor(t);
+    w.fetch = async () => ({ok: true, json: async () => [{id: '1', tags: ['旧标签']}]});
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    const input = w.document.getElementById('tags');
+    const plus = input.parentNode.querySelector('.add-chip');
+    plus.click();
+    assert.equal(w.document.getElementById('classificationMenu').textContent, '旧标签');
+    for (const value of ['新标签', '另一个']) {
+        input.value = value;
+        plus.click();
+        assert.equal(input.value, '');
+    }
+    assert.equal(w.document.querySelectorAll('.chip').length, 2);
+    const dopants = w.document.getElementById('dopants');
+    dopants.value = 'Xx';
+    dopants.parentNode.querySelector('.add-chip').click();
+    assert.equal(dopants.value, 'Xx');
+});
+
+test('filter triggers toggle and keep stable family and element ordering', async t => {
+    const w = await openEditor(t);
+    const rows = [{id: '1', family: 'A', dopants: ['Fe']}, {id: '2', dopants: ['Co', 'Mn']},
+        {id: '3', dopants: ['Co']}];
+    w.fetch = async () => ({ok: true, json: async () => rows});
+    w.editor.bindClassification();
+    const menu = w.document.getElementById('classificationMenu');
+    for (let pass = 0; pass < 2; pass++) {
+        await w.editor.loadSampleList();
+        for (const id of ['byFamily', 'byDopant']) {
+            const label = w.document.querySelector('#' + id + ' span');
+            const click = () => {
+                label.dispatchEvent(new w.Event('pointerdown', {bubbles: true}));
+                label.click();
+            };
+            click();
+            assert.equal(menu.hidden, false);
+            const options = [...menu.querySelectorAll('button')].map(b => b.title);
+            click();
+            assert.equal(menu.hidden, true);
+            assert.deepEqual(options, id === 'byFamily' ? ['全部体系', 'A', '未分类'] :
+                ['全部掺杂', 'Co', 'Fe', 'Mn', '多元素掺杂']);
+        }
+        rows.reverse();
+    }
 });
