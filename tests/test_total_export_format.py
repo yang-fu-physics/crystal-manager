@@ -34,14 +34,14 @@ def test_total_csv_export_separates_method_actual_product_and_growth_process(cli
 
     assert response.status_code == 200
     rows = _csv_rows(response)
-    assert rows[0] == ["编号", "目标样品", "是否成功", "结果中的文字", "生长流程", "生长方法", "实际产物"]
+    assert rows[0] == ["编号", "目标样品", "是否成功", "结果中的文字", "生长流程", "生长方法", "实际产物", "材料体系", "掺杂元素", "自定义标签"]
     row = next(row for row in rows[1:] if row[0] == "total-zh")
-    assert len(row) == 7
+    assert len(row) == 10
     assert row[1] == "BiNiTe"
     assert row[2] == "成功"
     assert row[3] == "中文结果文字"
     assert row[4] == "元素比例：Bi2NiTe\n中文生长流程"
-    assert row[5:] == ["自助熔剂法", "Bi2Te3, NiTe2\n物相待定"]
+    assert row[5:7] == ["自助熔剂法", "Bi2Te3, NiTe2\n物相待定"]
 
 
 def test_total_csv_english_export_uses_english_fields_and_newline_growth_format(client):
@@ -64,14 +64,14 @@ def test_total_csv_english_export_uses_english_fields_and_newline_growth_format(
 
     assert response.status_code == 200
     rows = _csv_rows(response)
-    assert rows[0] == ["Sample ID", "Target Sample", "Status", "Result Text", "Growth Process", "Growth Method", "Actual Product"]
+    assert rows[0] == ["Sample ID", "Target Sample", "Status", "Result Text", "Growth Process", "Growth Method", "Actual Product", "Family", "Dopants", "Tags"]
     row = next(row for row in rows[1:] if row[0] == "total-en")
-    assert len(row) == 7
+    assert len(row) == 10
     assert row[1] == "BiNiTe"
     assert row[2] == "Done"
     assert row[3] == "English result text"
     assert row[4] == "Element Ratio: Bi\nEnglish growth process"
-    assert row[5:] == ["CVT", "Bi2Te3 + NiTe2"]
+    assert row[5:7] == ["CVT", "Bi2Te3 + NiTe2"]
     assert "中文生长流程" not in row
     assert "中文结果文字" not in row
 
@@ -119,6 +119,6 @@ def test_total_csv_does_not_fallback_when_target_language_fields_are_empty(clien
 
     assert row[3] == ""
     assert row[4] == "Element Ratio: Fe"
-    assert row[5:] == ["", ""]
+    assert row[5:7] == ["", ""]
     assert "仅中文生长流程" not in row
     assert "仅中文结果" not in row

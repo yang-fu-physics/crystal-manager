@@ -2392,8 +2392,20 @@ body:has(.sidebar.open, .sidebar.is-fullscreen) #aiChatToggle { display: none; }
     .form-grid .form-group label { font-size: 15px !important; }
     .form-grid input[type=text] { font-size: 16px !important; }
     .sample-choices .measurement-toggles { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); }
-    .sample-choices .measurement-toggles button { grid-column: span 2; }
+    .sample-choices .measurement-toggles button { grid-column: span 2; white-space: normal; overflow-wrap: anywhere; }
     .sample-choices #toggleXRD, .sample-choices #toggleEDX { grid-column: span 3; }
     .form-toolbar { padding: 6px 0; }
     .form-title { font-size: 18px !important; }
+}
+
+.export-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.export-filters select { min-width: 0; font-size: 16px !important; text-overflow: ellipsis; }
+.export-selection-list > [hidden] { display: none; }
+.export-selection-count { order: -1; width: 100%; }
+.export-selection-toolbar { justify-content: space-between; }
+.export-selection-toolbar button { font-size: 15px !important; padding: 6px 8px; }
+@media (max-width: 600px) {
+    .export-selection-toolbar button { font-size: 14px !important; padding: 5px; }
+    .export-selection-footer button { font-size: 15px !important; }
+    .export-selection-dialog { overflow-y: auto; }
 }

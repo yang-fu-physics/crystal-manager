@@ -46,7 +46,7 @@ const translations = {
         },
         title: "晶体材料样品管理系统",
         nav: { sampleList: "样品列表", logoutTitle: "退出登录", logout: "🔒 退出", exportTitle: "导出样品数据", export: "导出", exportPptxTitle: "导出 PPTX", exportPptx: "导出 PPTX" },
-        exportSelection: { title: "选择要导出的样品", close: "关闭", selectAll: "全选", clearAll: "取消全选", selectedCount: "已选择 {0} 个样品", cancel: "取消", confirm: "导出" },
+        exportSelection: { title: "选择要导出的样品", close: "关闭", selectAll: "全选筛选结果", clearAll: "清空全部已选", outside: "已选 {0} 个（当前显示 {1} 个，另有 {2} 个在筛选外）", selectedCount: "已选择 {0} 个样品", cancel: "取消", confirm: "导出" },
         sidebar: { searchPlaceholder: "搜索编号、产物、体系、标签…", clearSearch: "清除搜索", newSample: "新建样品" },
         main: { emptyStateTitle: "选择或新建一个样品", emptyStateDesc: "从左侧列表选择一个样品查看详情，或点击「新建样品」开始记录" },
         form: {
@@ -120,7 +120,7 @@ const translations = {
         },
         title: "Crystal Sample Management",
         nav: { sampleList: "Sample List", logoutTitle: "Logout", logout: "🔒 Logout", exportTitle: "Export Sample Data", export: "Export", exportPptxTitle: "Export PPTX", exportPptx: "Export PPTX" },
-        exportSelection: { title: "Select Samples to Export", close: "Close", selectAll: "Select All", clearAll: "Clear All", selectedCount: "{0} samples selected", cancel: "Cancel", confirm: "Export" },
+        exportSelection: { title: "Select Samples to Export", close: "Close", selectAll: "Select filtered", clearAll: "Clear all selected", outside: "{0} selected ({1} visible, {2} outside filters)", selectedCount: "{0} samples selected", cancel: "Cancel", confirm: "Export" },
         sidebar: { searchPlaceholder: "Search ID, product, family, tags…", clearSearch: "Clear", newSample: "New Sample" },
         main: { emptyStateTitle: "Select or Create a Sample", emptyStateDesc: "Select a sample from the list to view details, or click 'New Sample'." },
         form: {
@@ -230,7 +230,7 @@ function updateI18n() {
 
     updateResultsLanguageUI();
     updateGrowthLanguageUI();
-    updateExportSelectionCount();
+    if (pendingExportFormat) updateExportSelectionCount();
     updateChatLanguage();
 }
 
@@ -1616,15 +1616,14 @@ async function deleteSample() {
         });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
 
-        catalog = [];
-        if (selectionRequest !== deletingSelection) return loadSampleList(searchInput.value);
+        if (selectionRequest !== deletingSelection) return loadSampleList(searchInput.value, true);
         showToast(t('messages.deleteSuccess'), 'success');
         sampleForm.style.display = 'none';
         emptyState.style.display = 'flex';
         currentSampleId = null;
         isEditing = false;
         updateChatContext();
-        await loadSampleList(searchInput.value);
+        await loadSampleList(searchInput.value, true);
     } catch (e) {
         showToast(e.message, 'error');
     }
@@ -2471,24 +2470,49 @@ function getExportStatusLabel(status) {
     return t(`form.status.${statusKeys[normalized]}`);
 }
 
+const exportFamily = document.getElementById('exportFamily');
+const exportDopant = document.getElementById('exportDopant');
+
+function setFilterOptions(select, counts, current) {
+    select.replaceChildren(...Array.from(counts, ([key, count]) =>
+        new Option(filterLabel(key, select === exportFamily) + ' (' + count + ')', key)));
+    select.value = counts.has(current) ? current : '';
+}
+
 function updateExportSelectionCount() {
-    if (!exportSelectionCount || !exportSelectionList) return;
-    const selectedCount = exportSelectionList.querySelectorAll('input[type="checkbox"]:checked').length;
-    exportSelectionCount.textContent = t('exportSelection.selectedCount', selectedCount);
+    const total = exportSelectionList.querySelectorAll('input:checked').length;
+    const outside = exportSelectionList.querySelectorAll('label[hidden] input:checked').length;
+    exportSelectionCount.textContent = outside
+        ? t('exportSelection.outside', total, total - outside, outside)
+        : t('exportSelection.selectedCount', total);
+    exportSelectionConfirmBtn.textContent = t('exportSelection.confirm') + ' ' +
+        pendingExportFormat.toUpperCase() + ' (' + total + ')';
+    exportSelectionConfirmBtn.disabled = !total || exportSelectionBusy;
+}
+
+// Keep each checkbox mounted so changing filters preserves the selection.
+function filterExportRows(initial = false) {
+    const family = exportFamily.value;
+    const matching = exportSelectionSamples.filter(s => matchesFamily(s, family));
+    setFilterOptions(exportDopant, dopantOptions(matching), initial ? dopantFilter : exportDopant.value);
+    let visible = 0;
+    exportSelectionSamples.forEach((sample, index) => {
+        const row = exportSelectionList.children[index];
+        row.hidden = !matchesFamily(sample, family) || !matchesDopant(sample, exportDopant.value);
+        if (!row.hidden) visible++;
+        else if (initial) row.querySelector('input').checked = false;
+    });
+    exportSelectionList.lastElementChild.hidden = visible > 0;
+    exportSelectionList.scrollTop = 0;
+    exportSelectionSelectAllBtn.disabled = !visible;
+    updateExportSelectionCount();
 }
 
 function renderExportSelectionSamples(samples) {
     if (!exportSelectionList) return;
     exportSelectionList.replaceChildren();
-    if (samples.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'export-selection-empty';
-        empty.textContent = t('messages.noSamples');
-        exportSelectionList.appendChild(empty);
-        updateExportSelectionCount();
-        return;
-    }
-
+    setFilterOptions(exportFamily, familyOptions(samples), familyFilter);
+    exportFamily.onchange = exportDopant.onchange = () => filterExportRows();
     samples.forEach(sample => {
         const item = document.createElement('label');
         item.className = 'export-selection-item';
@@ -2507,18 +2531,22 @@ function renderExportSelectionSamples(samples) {
         const meta = document.createElement('span');
         meta.className = 'export-selection-item-meta';
         meta.textContent = `${sample.target_product || '—'} · ${getExportStatusLabel(sample.is_successful)}`;
+        if (sample.dopants) meta.textContent += ' · ' + (sample.dopants.join(' + ') || classificationText('undoped'));
         info.append(id, meta);
 
         item.append(checkbox, info);
         exportSelectionList.appendChild(item);
     });
-    updateExportSelectionCount();
+    const empty = document.createElement('div');
+    empty.className = 'export-selection-empty';
+    empty.textContent = t('messages.noMatch');
+    exportSelectionList.appendChild(empty);
+    filterExportRows(true);
 }
 
 function setExportSelectionChecked(checked) {
-    if (!exportSelectionList) return;
     exportSelectionList.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
-        checkbox.checked = checked;
+        if (!checked || !checkbox.parentNode.hidden) checkbox.checked = checked;
     });
     updateExportSelectionCount();
 }
@@ -2537,6 +2565,12 @@ async function openExportSelection(format) {
     pendingExportFormat = format === 'pptx' ? 'pptx' : 'csv';
     exportSelectionModal.hidden = false;
     exportSelectionList.textContent = t('messages.exportSelectionLoading');
+    exportSelectionCount.textContent = '';
+    exportSelectionConfirmBtn.textContent = t('exportSelection.confirm');
+    exportFamily.replaceChildren();
+    exportDopant.replaceChildren();
+    exportSelectionSelectAllBtn.disabled = true;
+    exportSelectionClearAllBtn.disabled = true;
     if (exportSelectionConfirmBtn) exportSelectionConfirmBtn.disabled = true;
 
     try {
@@ -2547,14 +2581,11 @@ async function openExportSelection(format) {
         if (requestId !== exportSelectionRequestId) return;
         exportSelectionSamples = samples;
         renderExportSelectionSamples(samples);
+        exportSelectionClearAllBtn.disabled = false;
     } catch (e) {
         if (requestId !== exportSelectionRequestId) return;
         closeExportSelection();
         showToast(t('messages.exportSelectionLoadFailed'), 'error');
-    } finally {
-        if (requestId === exportSelectionRequestId && exportSelectionConfirmBtn) {
-            exportSelectionConfirmBtn.disabled = false;
-        }
     }
 }
 
@@ -2601,6 +2632,7 @@ async function confirmExportSelection() {
     } finally {
         exportSelectionBusy = false;
         if (exportSelectionConfirmBtn) exportSelectionConfirmBtn.disabled = false;
+        if (pendingExportFormat) updateExportSelectionCount();
     }
 }
 

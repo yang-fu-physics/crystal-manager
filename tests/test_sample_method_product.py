@@ -23,9 +23,9 @@ def test_migration_adds_empty_fields_without_inventing_actual_product(tmp_path, 
     models.init_db()
     models.init_db()
     with sqlite3.connect(test_config.DATABASE_PATH) as connection:
-        saved = connection.execute('SELECT target_product, growth_process, results, growth_method, actual_product '
+        saved = connection.execute('SELECT target_product, growth_process, results, growth_method, actual_product, family, dopants, tags '
                                    'FROM samples WHERE id = ?', ('OLD',)).fetchone()
-    assert saved == ('NbRhTe4', 'preserve temperature program', 'preserve observations', '', '')
+    assert saved == ('NbRhTe4', 'preserve temperature program', 'preserve observations', '', '', '', None, '[]')
 
 
 @pytest.mark.parametrize('new_id', ['SAMPLE', 'RENAMED'])
@@ -108,7 +108,8 @@ def test_word_report_includes_separate_method_and_actual_product_rows(client, la
 def test_full_and_incremental_backups_preserve_method_and_actual_product(backup_store, client):
     models.create_sample({'id': 'BACKUP', 'growth_method': 'Self-flux', 'actual_product': 'RhTe2'})
     full = Path(backup.run_full_backup())
-    models.update_sample('BACKUP', {'growth_method': 'CVT', 'actual_product': 'NbRhTe4'})
+    models.update_sample('BACKUP', {'growth_method': 'CVT', 'actual_product': 'NbRhTe4',
+                                    'family': 'NbRhTe4', 'dopants': [], 'tags': ['单晶']})
     incremental = Path(backup.run_backup())
     target = backup_store / 'restored'
     backup.restore_backup(incremental.name, target / 'uploads', target / 'samples.db')

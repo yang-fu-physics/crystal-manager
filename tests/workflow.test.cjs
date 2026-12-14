@@ -12,8 +12,9 @@ async function openEditor(t) {
     t.after(() => w.close());
     await new Promise(resolve => w.addEventListener('load', resolve));
     w.updateChatContext = () => {};
+    w.updateChatLanguage = () => {};
     w.eval(fs.readFileSync('static/js/app.js', 'utf8') +
-        '\nwindow.editor = {bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
+        '\nwindow.editor = {updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
     return w;
 }
 
@@ -160,4 +161,74 @@ test('classification chips, tag substring, copy and filter isolation', async t =
     el('classificationMenu').querySelector('[title="NiBiTe"]').click();
     await w.editor.loadSampleList();
     assert.equal(doc.querySelectorAll('.sample-item').length, 1);
+});
+
+
+test('export selects current filter initially and keeps checks across filters', async t => {
+    const w = await openEditor(t);
+    const rows = [['Co'], ['Fe'], ['Co', 'Fe'], null].map((dopants, i) => ({
+        id: 'A' + i, family: 'NiBiTe', dopants, tags: [],
+    }));
+    w.fetch = async () => ({ok: true, json: async () => rows});
+    const el = id => w.document.getElementById(id);
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    el('byDopant').click();
+    el('classificationMenu').querySelector('[title="Co"]').click();
+    await w.editor.openExportSelection('pptx');
+    const checked = () => Array.from(el('exportSelectionList').querySelectorAll('input:checked'), c => c.value);
+    assert.deepEqual(checked(), ['A0', 'A2']);
+    el('exportDopant').value = 'Fe';
+    el('exportDopant').dispatchEvent(new w.Event('change'));
+    w.editor.setExportSelectionChecked(true);
+    assert.deepEqual(checked(), ['A0', 'A1', 'A2']);
+    assert.match(el('exportSelectionCount').textContent, /另有 1 个在筛选外/);
+    assert.match(el('exportSelectionConfirmBtn').textContent, /PPTX \(3\)/);
+    w.editor.setExportSelectionChecked(false);
+    assert.deepEqual(checked(), []);
+    assert.equal(el('exportSelectionConfirmBtn').disabled, true);
+});
+
+
+test('initial language render works before the first export and with no samples', async t => {
+    const w = await openEditor(t);
+    w.editor.updateI18n();
+    assert.equal(w.document.getElementById('byFamily').textContent, '全部体系');
+    w.fetch = async () => ({ok: true, json: async () => []});
+    await w.editor.openExportSelection('csv');
+    assert.equal(w.document.getElementById('exportSelectionConfirmBtn').disabled, true);
+    assert.equal(w.document.querySelector('.export-selection-empty').hidden, false);
+});
+
+test('family rename keeps an unsaved draft and uses the returned version', async t => {
+    const w = await openEditor(t);
+    const sample = {id: 'B', family: 'Old', tags: [], dopants: null, notes: 'saved'};
+    const el = id => w.document.getElementById(id);
+    const dialog = el('familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    const writes = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.body) writes.push(options);
+        if (url === '/api/families/rename') sample.family = 'New';
+        return {ok: true, headers: {get: () => '"' + sample.family + '"'},
+            json: async () => url.includes('?') ? [sample] : sample};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    await w.editor.selectSample('B');
+    w.editor.notes.value = 'draft';
+    el('manageFamilies').click();
+    dialog.querySelector('.family-action button').click();
+    dialog.querySelector('input').value = 'New';
+    dialog.querySelector('footer button:last-child').click();
+    assert.equal(writes.length, 0);
+    dialog.querySelector('footer button:last-child').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(el('family').value, 'New');
+    assert.equal(w.editor.notes.value, 'draft');
+    await w.editor.saveSample();
+    assert.equal(writes[0].headers['If-Match'], '"Old"');
+    assert.equal(writes[1].headers['If-Match'], '"New"');
+    assert.equal(JSON.parse(writes[1].body).notes, 'draft');
 });

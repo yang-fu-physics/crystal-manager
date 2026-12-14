@@ -1116,6 +1116,16 @@ def _format_export_growth_process(sample, lang):
     return '\n'.join(parts)
 
 
+def _classification_fields(sample, lang):
+    dopants = sample['dopants']
+    doping = '' if dopants is None else ', '.join(dopants) or ('Undoped' if lang == 'en' else '未掺杂')
+    return {
+        'Family' if lang == 'en' else '材料体系': sample['family'],
+        'Dopants' if lang == 'en' else '掺杂元素': doping,
+        'Tags' if lang == 'en' else '自定义标签': ', '.join(sample['tags']),
+    }
+
+
 def _get_requested_export_samples(lang):
     """返回总导出样品，使用当前样品列表顺序的倒序。"""
     # get_all_samples() 是当前默认样品列表顺序；导出只做列表反转，不重新按时间字段排序。
@@ -1155,9 +1165,10 @@ def export_samples():
 
     # 写入表头
     if lang == 'en':
-        writer.writerow(['Sample ID', 'Target Sample', 'Status', 'Result Text', 'Growth Process', 'Growth Method', 'Actual Product'])
+        writer.writerow(['Sample ID', 'Target Sample', 'Status', 'Result Text', 'Growth Process', 'Growth Method', 'Actual Product',
+                         'Family', 'Dopants', 'Tags'])
     else:
-        writer.writerow(['编号', '目标样品', '是否成功', '结果中的文字', '生长流程', '生长方法', '实际产物'])
+        writer.writerow(['编号', '目标样品', '是否成功', '结果中的文字', '生长流程', '生长方法', '实际产物', '材料体系', '掺杂元素', '自定义标签'])
 
     # 写入数据
     for sample in samples:
@@ -1170,6 +1181,7 @@ def export_samples():
             _format_export_growth_process(sample, lang),
             sample['growth_method'],
             sample['actual_product'],
+            *_classification_fields(sample, lang).values(),
         ])
 
     # 生成响应
@@ -1191,7 +1203,7 @@ def export_samples_pptx():
         from pptx import Presentation
         from pptx.dml.color import RGBColor
         from pptx.enum.shapes import MSO_SHAPE
-        from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+        from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
         from pptx.oxml.ns import qn
         from pptx.util import Inches, Pt
     except ImportError:
@@ -1341,7 +1353,12 @@ def export_samples_pptx():
         growth_process = _format_export_growth_process(sample, lang)
 
         # Title is deliberately the first shape so its color is easy to inspect and edit.
-        add_textbox(slide, 0.7, 0.35, 11.9, 0.62, title, 25, title_color, True)
+        subtitle = '   ·   '.join(f'{key}  {value}' for key, value in _classification_fields(sample, lang).items()
+                                  if value)
+        add_textbox(slide, 0.7, 0.17 if subtitle else 0.35, 11.9, 0.62, title, 25, title_color, True)
+        if subtitle:
+            box = add_textbox(slide, 0.7, 0.79, 11.9, 0.42, subtitle, 13, RGBColor(75, 85, 99))
+            box.text_frame.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
         add_text_region(slide, 1.25, result_title, result_text, 1.95)
         # Reserve a stable three-line area for the growth process.
         add_text_region(slide, 4.0, growth_title, growth_process, 1.25)
@@ -1400,6 +1417,8 @@ def export_sample_word(sample_id):
     add_row('目标产物' if lang == 'zh' else 'Target Product', sample.get('target_product', ''))
     add_row('生长方法' if lang == 'zh' else 'Growth Method', sample['growth_method'])
     add_row('实际产物' if lang == 'zh' else 'Actual Product', sample['actual_product'])
+    for label, value in _classification_fields(sample, lang).items():
+        add_row(label, value)
     
     status_map_zh = {0: '失败', 1: '成功'}
     status_map_en = {0: 'Fail', 1: 'Success'}

@@ -36,9 +36,15 @@ READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
-| `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法和备注；省略 `q` 列出全部 |
+| `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法、备注、体系、掺杂和标签，省略 `q` 不限制关键词 |
 | `GET /api/samples/<编号>` | 样品详情和附件元数据，每条附件记录提供相对本站的 `download_url` |
 | `GET /api/samples/<编号>/attachments/<类别>/<附件 ID>` | 以原文件名下载样品附件。类别与详情里的分组一致，包括 `photos`、`edx_images`、`xrd_images`、`data_files` 和 `other_files` |
+
+样品列表和 AI 的 `search_samples` 可组合使用 `family`、`dopant`、`tag` 精确筛选。例如 `GET /api/samples?family=NiBiTe&dopant=Co` 同时匹配 Co 单掺和 Co + Fe 共掺。缺省或空字符串表示不限，`family=unclassified` 匹配尚无体系的记录，体系名保留此关键字。`dopant=unclassified`、`undoped`、`multi` 分别匹配掺杂未知、明确未掺杂、至少两种掺杂元素。
+
+AI 读取和确认卡支持 `family`、`dopants`、`tags`。元素须在摩尔质量表中，保存时规范大小写、去重并排序。掺杂未知为 `null`，明确未掺杂为 `[]`。不得依据助熔剂或配料差异自动判定掺杂。旧客户端省略这些字段时保留原值。每批最多 10 个样品，逐个确认后才写入。只读令牌不能改名或合并体系。
+
+AI 搜索每页返回 20 条摘要，`total`、`status_counts`、`undecided` 和 `success_rate` 均按全部命中样品计算。状态键 0 到 4 依次为失败、成功、待定、生长中、生长完成。后三种计为未判定。成功率为成功数除以成功与失败数之和，取值 0 到 1，没有已判定样品时为 `null`。
 
 这些接口也接受 `HEAD`。已启用的只读令牌在升级后即可下载样品附件，包括 `.dat`、CSV、PDF 和图片。下载时用同一令牌请求详情返回的 `download_url`。样品、类别或附件 ID 不匹配，或原文件已缺失时返回 `404`。其他路径及写入方法返回 `403`，包括聊天、导出和直接访问 `/uploads/`。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
 
