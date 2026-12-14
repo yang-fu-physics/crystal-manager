@@ -36,6 +36,7 @@ from molmass_data import elenmentsmasstable
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max upload
 app.secret_key = config.SECRET_KEY
+SAMPLE_ATTACHMENT_COLLECTIONS = ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files')
 
 # 配置日志输出
 import logging
@@ -72,8 +73,9 @@ def check_login():
         if (not isinstance(read_token, str) or not read_token or len(authorization) != 2
                 or not compare_digest(authorization[1].encode('utf-8'), read_token.encode('utf-8'))):
             return jsonify(error='只读令牌无效或未启用'), 401, {'WWW-Authenticate': 'Bearer'}
-        if request.method not in ('GET', 'HEAD') or request.endpoint not in ('list_samples', 'get_sample'):
-            return jsonify(error='只读令牌仅允许检索和读取样品'), 403
+        if request.method not in ('GET', 'HEAD') or request.endpoint not in (
+                'list_samples', 'get_sample', 'download_sample_attachment'):
+            return jsonify(error='只读令牌仅允许检索、读取样品和下载样品附件'), 403
         g.read_only_token = True
         return
     allowed = ['login_page', 'do_login', 'static', 'auth_microsoft', 'auth_callback']
@@ -268,12 +270,39 @@ def get_sample(sample_id):
     if not sample:
         return jsonify({'error': '样品不存在'}), 404
     if g.get('read_only_token'):
-        for collection in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
+        for collection in SAMPLE_ATTACHMENT_COLLECTIONS:
             for attachment in sample[collection]:
                 attachment.pop('filepath')
+                attachment['download_url'] = url_for('download_sample_attachment', sample_id=sample_id,
+                                                      collection=collection, attachment_id=attachment['id'])
     response = jsonify(sample)
     _set_sample_version(response, sample)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    return response
+
+
+@app.get('/api/samples/<sample_id>/attachments/<collection>/<int:attachment_id>')
+def download_sample_attachment(sample_id, collection, attachment_id):
+    if collection not in SAMPLE_ATTACHMENT_COLLECTIONS:
+        return jsonify(error='附件类别不存在'), 404
+    with closing(models.get_db()) as conn:
+        attachment = conn.execute(
+            f'SELECT filename, filepath FROM {collection} WHERE sample_id = ? AND id = ?',
+            (sample_id, str(attachment_id))).fetchone()
+    if attachment is None:
+        return jsonify(error='该样品下不存在指定附件'), 404
+
+    uploads = Path(config.UPLOAD_FOLDER).resolve()
+    try:
+        relative = Path(attachment['filepath']).resolve().relative_to(uploads)
+        if not relative.parts or relative.parts[0].casefold() == '_chat_images':
+            return jsonify(error='样品附件不可用'), 404
+        filename = attachment['filename'].replace('\\', '/').rsplit('/', 1)[-1]
+        response = send_from_directory(uploads, relative.as_posix(), as_attachment=True, download_name=filename)
+    except (OSError, ValueError):
+        return jsonify(error='样品附件不可用'), 404
+    response.cache_control.no_store = True
+    response.headers['X-Content-Type-Options'] = 'nosniff'
     return response
 
 
