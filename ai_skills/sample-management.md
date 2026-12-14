@@ -9,7 +9,20 @@ experimental conditions, weighing mass, measurement flags, or results.
 ## Reading records
 
 - `search_samples(query, offset)` searches saved IDs/products/notes/results/growth
-  text, 20 results per page. Advance offset to inspect further pages.
+  text and classifications, 20 results per page. Use query="" with optional
+  exact filters family, dopant and tag. Use unclassified for missing family
+  or unknown doping, undoped for confirmed undoped, multi for co-doping.
+  An element filter includes co-doped samples. Advance offset to list more IDs.
+  total, status_counts (0 failed, 1 successful, 2 pending, 3 growing, 4 done),
+  undecided and success_rate cover ALL matches. Report success_rate as a
+  percentage of decided samples (success / (success + failure)), include
+  the denominator and undecided count. A null rate means no decided samples.
+- family is the single parent system. Never infer dopants from weighing ratios,
+  flux or transport agents. null means unknown, [] explicitly undoped, and
+  ["Co","Fe"] co-doped. Preserve unrelated entries when editing dopants or
+  tags: read first and propose the complete updated arrays. For copies inherit
+  family and dopants but clear tags unless requested. For historical records
+  propose at most ten individual changes for operator confirmation.
 - `read_sample(sample_id)` reads saved metadata only. Unsaved form drafts are
   unavailable. Image contents require an explicit image-read tool call below.
 - `read_samples(sample_ids)` reads up to 10 exact IDs together and reports

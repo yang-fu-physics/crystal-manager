@@ -1,5 +1,6 @@
 """Read-only AI tools and signed, operator-confirmed sample proposals."""
 
+from collections import Counter
 from datetime import datetime, timedelta
 import base64
 import hashlib
@@ -31,6 +32,10 @@ FLAG_FIELDS = ('has_electric', 'has_magnetic', 'has_specific_heat', 'has_xrd', '
 STORED_FIELDS = (*TEXT_FIELDS, *FLAG_FIELDS, 'family', 'dopants', 'tags', 'element_ratios', 'actual_masses',
                  'sintering_start', 'sintering_duration', 'sintering_end')
 CHANGE_PROPERTIES = {
+    'family': {'type': 'string', 'description': 'One parent material system, empty string clears it.'},
+    'dopants': {'type': ['array', 'null'], 'items': {'type': 'string'},
+                'description': 'Explicit dopant symbols only. null = unknown, [] = confirmed undoped.'},
+    'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Complete list of custom labels.'},
     **{key: {'type': 'string'} for key in TEXT_FIELDS},
     **{key: {'type': 'integer', 'minimum': 0, 'maximum': 1, 'description': '0 = no, 1 = yes'} for key in FLAG_FIELDS},
     'status': {'type': 'integer', 'minimum': 0, 'maximum': 4,
@@ -70,9 +75,14 @@ OPERATION_SCHEMA = {
 TOOLS = [
     {'type': 'function', 'function': {
         'name': 'search_samples',
-        'description': 'Search saved sample IDs, products, notes, results and growth text. Returns 20 records per page.',
+        'description': 'Search saved samples and classifications. Returns full match statistics and 20 records per page.',
         'parameters': {'type': 'object', 'additionalProperties': False,
-                       'properties': {'query': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0}},
+                       'properties': {
+                           'query': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0},
+                           'family': {'type': 'string', 'description': 'Exact family or unclassified.'},
+                           'dopant': {'type': 'string', 'description': 'Element symbol, unclassified, undoped or multi.'},
+                           'tag': {'type': 'string', 'description': 'Exact custom label.'},
+                       },
                        'required': ['query', 'offset']},
     }},
     {'type': 'function', 'function': {
@@ -154,6 +164,7 @@ def prepare_change(operation, sample_id, changes, conversation_id):
     if not isinstance(changes, dict) or changes.keys() - CHANGE_PROPERTIES.keys():
         raise BadRequest('包含不支持的样品字段')
     changes = dict(changes)
+    models.normalize_classification(changes)
     existing = models.get_sample(sample_id)
     if operation == 'create' and existing is not None:
         raise Conflict('样品编号已存在，请使用其他编号')
@@ -406,14 +417,26 @@ def chat_events(data, conversation_id, *, streaming=True):
                 try:
                     name = call.function.name
                     if name == 'search_samples':
-                        if (set(arguments) != {'query', 'offset'} or not isinstance(arguments['query'], str)
-                                or type(arguments['offset']) is not int or arguments['offset'] < 0):
+                        if (arguments.keys() - {'query', 'offset', 'family', 'dopant', 'tag'}
+                                or not isinstance(arguments.get('query'), str)
+                                or type(arguments.get('offset')) is not int or arguments['offset'] < 0
+                                or any(not isinstance(arguments.get(k, ''), str) for k in ('family', 'dopant', 'tag'))):
                             raise BadRequest('搜索参数无效')
-                        samples = models.get_all_samples(arguments['query'] or None)
+                        filters = {k: arguments[k].strip() for k in ('family', 'dopant', 'tag') if k in arguments}
+                        samples = models.get_all_samples(arguments['query'].strip() or None, **filters)
                         offset = arguments['offset']
-                        result = {'total': len(samples), 'samples': [
-                            {'id': s['id'], 'target_product': s['target_product'], 'status': s['is_successful']}
-                            for s in samples[offset:offset + 20]]}
+                        counts = Counter(sample['is_successful'] for sample in samples)
+                        decided = counts[0] + counts[1]
+                        result = {
+                            'total': len(samples),
+                            'status_counts': {str(k): counts[k] for k in range(5)},
+                            'undecided': len(samples) - decided,
+                            'success_rate': counts[1] / decided if decided else None,
+                            'samples': [
+                                {'id': s['id'], 'target_product': s['target_product'], 'status': s['is_successful'],
+                                 'family': s['family'], 'dopants': s['dopants'], 'tags': s['tags']}
+                                for s in samples[offset:offset + 20]],
+                        }
                     elif name == 'read_sample':
                         if set(arguments) != {'sample_id'} or not isinstance(arguments['sample_id'], str):
                             raise BadRequest('请提供样品编号')
