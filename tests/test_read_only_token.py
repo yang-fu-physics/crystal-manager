@@ -93,9 +93,11 @@ def test_token_attachment_metadata_excludes_paths(app, read_headers, logged_in):
                 assert download.data == collection.encode() + b'\x00\xff'
                 assert download.headers['Content-Disposition'] == 'attachment; filename=' + record['filename']
                 assert download.cache_control.no_store
+                assert download.headers['X-Content-Type-Options'] == 'nosniff'
             with reader.head(url, headers=read_headers) as head:
                 assert head.status_code == 200 and head.data == b''
                 assert head.content_length == len(collection) + 2
+                assert head.headers['X-Content-Type-Options'] == 'nosniff'
         assert external['results'] == saved['results']
         if logged_in:
             assert reader.get('/api/samples/ATTACHED').get_json() == saved

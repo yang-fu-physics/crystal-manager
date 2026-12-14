@@ -310,6 +310,7 @@ def download_sample_attachment(sample_id, collection, attachment_id):
     except (OSError, ValueError):
         return jsonify(error='样品附件不可用'), 404
     response.cache_control.no_store = True
+    response.headers['X-Content-Type-Options'] = 'nosniff'
     return response
 
 
