@@ -13,7 +13,7 @@ async function openEditor(t) {
     await new Promise(resolve => w.addEventListener('load', resolve));
     w.updateChatContext = () => {};
     w.eval(fs.readFileSync('static/js/app.js', 'utf8') +
-        '\nwindow.editor = {selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
+        '\nwindow.editor = {bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
     return w;
 }
 
@@ -122,4 +122,42 @@ test('EDX reorder cannot advance a stale draft or update a different sample', as
     assert.equal(editor.field.value, 'B');
     assert.equal(reads.filter(id => id === 'B').length, 1);
     assert.equal(w.document.querySelectorAll('.edx-card').length, 0);
+});
+
+
+test('classification chips, tag substring, copy and filter isolation', async t => {
+    const w = await openEditor(t);
+    const doc = w.document;
+    const el = id => doc.getElementById(id);
+    const sample = {id: 'B', family: 'NiBiTe', dopants: ['Co'], tags: ['待复现']};
+    const rows = [sample, {id: 'A', family: '', dopants: null, tags: []}];
+    const writes = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.body) writes.push(JSON.parse(options.body));
+        return {ok: true, headers: {get: () => '"v1"'}, json: async () => url.includes('?') ? rows : sample};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    assert.equal(doc.querySelectorAll('.family-mark').length, 1);
+    assert.equal(doc.querySelectorAll('.dopant-mark').length, 1);
+    await w.editor.selectSample('B');
+    w.editor.copySample();
+    assert.equal(doc.querySelectorAll('.chip').length, 1);
+    assert.equal(el('family').value, 'NiBiTe');
+    el('tags').value = '复现';
+    el('tags').dispatchEvent(new w.Event('input'));
+    assert.equal(el('classificationMenu').textContent, '待复现');
+    el('classificationMenu').firstChild.click();
+    doc.querySelector('.element-chip button').click();
+    assert.equal(el('dopants').placeholder, '未分类');
+    el('undoped').click();
+    el('sampleId').value = 'C';
+    await w.editor.saveSample();
+    assert.deepEqual(writes[0].dopants, []);
+    assert.deepEqual(writes[0].tags, ['待复现']);
+    assert.deepEqual(sample.dopants, ['Co']);
+    el('byFamily').click();
+    el('classificationMenu').querySelector('[title="NiBiTe"]').click();
+    await w.editor.loadSampleList();
+    assert.equal(doc.querySelectorAll('.sample-item').length, 1);
 });

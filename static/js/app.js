@@ -18,10 +18,36 @@ let isReorderMode = false; // 是否处于编辑顺序模式（全屏+手动排�
 // ---- i18n Dictionary ----
 const translations = {
     zh: {
+        classification: {
+            family: "材料体系",
+            dopants: "掺杂元素",
+            tags: "自定义标签",
+            enterFamily: "选择或输入新体系",
+            enterTag: "输入标签",
+            addElement: "添加掺杂元素",
+            addTag: "添加标签",
+            unclassified: "未分类",
+            undoped: "未掺杂",
+            multi: "多元素掺杂",
+            remove: "移除 {0}",
+            invalidElement: "请填写元素符号，例如 Co",
+            allFamilies: "全部体系",
+            allDopants: "全部掺杂",
+            manage: "材料体系管理",
+            edit: "编辑",
+            editFamily: "编辑材料体系",
+            editHint: "输入新名称，或选择已有体系进行合并。",
+            next: "下一步",
+            invalidFamily: "请输入不同的非空名称，unclassified 为保留值",
+            merge: "合并",
+            rename: "重命名",
+            confirm: "确认{0}材料体系？",
+            scope: "仅更改 {0} 个样品的体系名称，编号、附件和其他字段保持不变。",
+        },
         title: "晶体材料样品管理系统",
         nav: { sampleList: "样品列表", logoutTitle: "退出登录", logout: "🔒 退出", exportTitle: "导出样品数据", export: "导出", exportPptxTitle: "导出 PPTX", exportPptx: "导出 PPTX" },
         exportSelection: { title: "选择要导出的样品", close: "关闭", selectAll: "全选", clearAll: "取消全选", selectedCount: "已选择 {0} 个样品", cancel: "取消", confirm: "导出" },
-        sidebar: { searchPlaceholder: "搜索样品编号、产物、备注...", clearSearch: "清除搜索", newSample: "新建样品" },
+        sidebar: { searchPlaceholder: "搜索编号、产物、体系、标签…", clearSearch: "清除搜索", newSample: "新建样品" },
         main: { emptyStateTitle: "选择或新建一个样品", emptyStateDesc: "从左侧列表选择一个样品查看详情，或点击「新建样品」开始记录" },
         form: {
             newSampleTitle: "新建样品", editSampleTitle: "编辑样品", copySampleTitle: "复制样品 — 请输入新编号",
@@ -66,10 +92,36 @@ const translations = {
         msTodo: { connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
     },
     en: {
+        classification: {
+            family: "Family",
+            dopants: "Dopants",
+            tags: "Tags",
+            enterFamily: "Select or enter a family",
+            enterTag: "Add a tag",
+            addElement: "Add dopant",
+            addTag: "Add tag",
+            unclassified: "Unclassified",
+            undoped: "Undoped",
+            multi: "Co-doped",
+            remove: "Remove {0}",
+            invalidElement: "Use a valid element symbol, e.g. Co",
+            allFamilies: "All families",
+            allDopants: "All dopants",
+            manage: "Manage families",
+            edit: "Edit",
+            editFamily: "Edit family",
+            editHint: "Enter a new name or choose an existing family to merge.",
+            next: "Next",
+            invalidFamily: "Use a different nonempty name. “unclassified” is reserved.",
+            merge: "Merge",
+            rename: "Rename",
+            confirm: "{0} sample families?",
+            scope: "Only the family of {0} samples will change. IDs, files and other fields are preserved.",
+        },
         title: "Crystal Sample Management",
         nav: { sampleList: "Sample List", logoutTitle: "Logout", logout: "🔒 Logout", exportTitle: "Export Sample Data", export: "Export", exportPptxTitle: "Export PPTX", exportPptx: "Export PPTX" },
         exportSelection: { title: "Select Samples to Export", close: "Close", selectAll: "Select All", clearAll: "Clear All", selectedCount: "{0} samples selected", cancel: "Cancel", confirm: "Export" },
-        sidebar: { searchPlaceholder: "Search ID, product, notes...", clearSearch: "Clear", newSample: "New Sample" },
+        sidebar: { searchPlaceholder: "Search ID, product, family, tags…", clearSearch: "Clear", newSample: "New Sample" },
         main: { emptyStateTitle: "Select or Create a Sample", emptyStateDesc: "Select a sample from the list to view details, or click 'New Sample'." },
         form: {
             newSampleTitle: "New Sample", editSampleTitle: "Edit Sample", copySampleTitle: "Copy Sample — Enter New ID",
@@ -156,7 +208,8 @@ function updateI18n() {
     });
     
     // 更新动态文本（如样品数量、表单标题、空列表提示）
-    if(sampleList.querySelector('.list-empty')) loadSampleList(searchInput.value);
+    updateFilters();
+    renderChips();
     if(sampleCountEl && sampleCountEl.dataset.count !== undefined) {
         sampleCountEl.textContent = t('messages.samplesCount', sampleCountEl.dataset.count);
     }
@@ -203,6 +256,7 @@ function toggleLanguage() {
     currentLang = currentLang === 'zh' ? 'en' : 'zh';
     localStorage.setItem('crystal_lang', currentLang);
     updateI18n();
+    loadSampleList(searchInput.value);
 }
 
 
@@ -293,6 +347,325 @@ const imageModal = document.getElementById('imageModal');
 const modalImage = document.getElementById('modalImage');
 const modalCloseBtn = document.getElementById('modalCloseBtn');
 
+// Classification controls share the same saved list used by the sidebar.
+const familyInput = document.getElementById('family');
+const undopedButton = document.getElementById('undoped');
+const familyButton = document.getElementById('byFamily');
+const dopantButton = document.getElementById('byDopant');
+const filterMenu = document.getElementById('classificationMenu');
+const familyDialog = document.getElementById('familyDialog');
+let familyFilter = '', dopantFilter = '';
+let catalog = [];
+let listRequest = 0;
+let chipValues = {dopants: null, tags: []};
+
+function classificationText(key, ...args) {
+    return t('classification.' + key, ...args);
+}
+
+function renderChips() {
+    undopedButton.setAttribute('aria-pressed', String(chipValues.dopants?.length === 0));
+    for (const key of ['dopants', 'tags']) {
+        const input = document.getElementById(key);
+        const chips = input.parentNode.querySelector('.chips');
+        input.placeholder = chipValues[key] === null ? classificationText('unclassified') :
+            key === 'tags' && !chipValues.tags.length ? classificationText('enterTag') : '';
+        chips.replaceChildren();
+        for (const value of chipValues[key] || []) {
+            const chip = document.createElement('span');
+            chip.className = key === 'dopants' ? 'chip element-chip' : 'chip';
+            const remove = document.createElement('button');
+            remove.title = classificationText('remove', value);
+            remove.setAttribute('aria-label', remove.title);
+            remove.textContent = '×';
+            const label = document.createElement('span');
+            label.textContent = value;
+            chip.append(label, remove);
+            remove.onclick = () => {
+                chipValues[key] = chipValues[key].filter(v => v !== value);
+                if (key === 'dopants' && !chipValues[key].length) chipValues[key] = null;
+                renderChips();
+            };
+            chips.append(chip);
+        }
+    }
+}
+
+function fillClassification({family = '', dopants = null, tags = []}) {
+    familyInput.value = family;
+    chipValues = {dopants: dopants && [...dopants], tags: [...tags]};
+    document.getElementById('dopants').value = '';
+    document.getElementById('tags').value = '';
+    renderChips();
+}
+
+function addChip(key) {
+    const input = document.getElementById(key);
+    let value = input.value.trim();
+    if (!value) return true;
+    if (key === 'dopants') {
+        value = Object.keys(allElements).find(el => el.toLowerCase() === value.toLowerCase());
+        if (!value) {
+            showToast(classificationText('invalidElement'), 'warning');
+            input.focus();
+            return false;
+        }
+    }
+    chipValues[key] = [...new Set([...(chipValues[key] || []), value])];
+    if (key === 'dopants') chipValues[key].sort();
+    input.value = '';
+    renderChips();
+    return true;
+}
+
+function familyOptions(samples) {
+    const counts = new Map();
+    for (const s of samples) {
+        const key = s.family || 'unclassified';
+        counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return new Map([['', samples.length], ...Array.from(counts).sort((a, b) => b[1] - a[1])]);
+}
+
+function dopantOptions(samples) {
+    const counts = new Map([['', samples.length], ['unclassified', 0], ['undoped', 0]]);
+    let multi = 0;
+    for (const {dopants} of samples) {
+        if (dopants?.length > 1) multi++;
+        const keys = dopants?.length ? dopants : [dopants ? 'undoped' : 'unclassified'];
+        for (const key of keys) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    counts.set('multi', multi);
+    return new Map([...counts].filter(([key, n]) => !key || n));
+}
+
+function matchesFamily(s, family) {
+    return !family || (s.family || 'unclassified') === family;
+}
+
+function matchesDopant(s, key) {
+    if (!key) return true;
+    if (key === 'unclassified') return s.dopants == null;
+    if (key === 'undoped') return s.dopants?.length === 0;
+    if (key === 'multi') return s.dopants?.length > 1;
+    return s.dopants?.includes(key);
+}
+
+function filterLabel(key, isFamily) {
+    if (!key) return classificationText(isFamily ? 'allFamilies' : 'allDopants');
+    if (key === 'unclassified' || (!isFamily && ['undoped', 'multi'].includes(key))) return classificationText(key);
+    return key;
+}
+
+function updateFilters() {
+    for (const [button, key] of [[familyButton, familyFilter], [dopantButton, dopantFilter]]) {
+        button.firstElementChild.textContent = button.title = filterLabel(key, button === familyButton);
+        button.classList.toggle('selected', !!key);
+    }
+}
+
+function showFilterMenu(button) {
+    const family = button === familyButton;
+    const options = family ? familyOptions(catalog) : dopantOptions(catalog.filter(s => matchesFamily(s, familyFilter)));
+    filterMenu.replaceChildren();
+    let firstElement = true;
+    for (const [key, count] of options) {
+        if (!family && (key === 'multi' || (firstElement && Object.hasOwn(allElements, key)))) {
+            filterMenu.append(document.createElement('hr'));
+            firstElement = false;
+        }
+        const option = document.createElement('button');
+        const label = document.createElement('span');
+        label.textContent = option.title = filterLabel(key, family);
+        const number = document.createElement('small');
+        number.textContent = count;
+        option.append(label, number);
+        option.classList.toggle('selected', key === (family ? familyFilter : dopantFilter));
+        option.onclick = () => {
+            filterMenu.hidden = true;
+            if (family) familyFilter = key;
+            else dopantFilter = key;
+            loadSampleList(searchInput.value);
+        };
+        filterMenu.append(option);
+    }
+    positionMenu(button);
+}
+
+function positionMenu(button) {
+    const rect = button.getBoundingClientRect();
+    const width = Math.min(innerWidth - 24, Math.max(210, rect.width));
+    const left = button === dopantButton && innerWidth <= 600 ? rect.right - width : rect.left;
+    filterMenu.style.width = width + 'px';
+    filterMenu.style.left = Math.max(12, Math.min(innerWidth - 12 - width, left)) + 'px';
+    const above = rect.top - 12, below = innerHeight - rect.bottom - 12;
+    filterMenu.style.maxHeight = Math.min(380, Math.max(above, below)) + 'px';
+    filterMenu.hidden = false;
+    const height = filterMenu.offsetHeight;
+    filterMenu.style.top = (below >= height || below >= above ? rect.bottom + 5 : rect.top - height - 5) + 'px';
+    filterMenu.scrollTop = 0;
+}
+
+function classificationBadges(sample) {
+    const family = sample.family ? '<span class="family-mark">' + escapeHtml(sample.family) + '</span>' : '';
+    const dopants = sample.dopants ? '<span class="dopant-mark">' +
+        escapeHtml(sample.dopants.join(' + ') || classificationText('undoped')) + '</span>' : '';
+    const tags = (sample.tags || []).map(tag => '<span>' + escapeHtml(tag) + '</span>').join('');
+    return family + dopants + tags;
+}
+
+function hasListFilter() {
+    return Boolean(familyFilter || dopantFilter || searchInput.value.trim());
+}
+
+function suggestChips(input) {
+    const key = input.id;
+    const query = input.value.trim().toLowerCase();
+    const choices = key === 'tags' ? new Set(catalog.flatMap(s => s.tags)) : Object.keys(allElements);
+    filterMenu.replaceChildren();
+    for (const value of choices) {
+        const text = value.toLowerCase();
+        if (chipValues[key]?.includes(value)) continue;
+        if (!(key === 'tags' ? text.includes(query) : text.startsWith(query))) continue;
+        const option = document.createElement('button');
+        option.textContent = value;
+        option.onclick = () => {
+            input.value = value;
+            addChip(key);
+            filterMenu.hidden = true;
+        };
+        filterMenu.append(option);
+    }
+    if (filterMenu.childElementCount) positionMenu(input.parentNode);
+    else filterMenu.hidden = true;
+}
+
+function bindClassification() {
+    undopedButton.onclick = () => {
+        chipValues.dopants = chipValues.dopants?.length === 0 ? null : [];
+        document.getElementById('dopants').value = '';
+        renderChips();
+    };
+    for (const key of ['tags', 'dopants']) {
+        const input = document.getElementById(key);
+        input.parentNode.onclick = event => {
+            if (event.target !== input.parentNode && !event.target.closest('.add-chip')) return;
+            input.focus();
+            suggestChips(input);
+        };
+        input.onkeydown = event => {
+            if (event.key === 'Enter' && !event.isComposing) {
+                event.preventDefault();
+                filterMenu.hidden = true;
+                addChip(key);
+            }
+        };
+        input.oninput = input.onclick = () => suggestChips(input);
+    }
+    for (const button of [familyButton, dopantButton]) {
+        button.onclick = () => showFilterMenu(button);
+    }
+    document.addEventListener('pointerdown', event => {
+        if (!filterMenu.contains(event.target)) filterMenu.hidden = true;
+    });
+    window.addEventListener('resize', () => filterMenu.hidden = true);
+    document.addEventListener('scroll', event => {
+        if (!filterMenu.contains(event.target)) filterMenu.hidden = true;
+    }, true);
+    document.getElementById('manageFamilies').onclick = manageFamilies;
+    familyDialog.querySelector('h3 button').onclick = () => familyDialog.close();
+}
+
+function manageFamilies() {
+    const title = document.getElementById('familyDialogTitle');
+    const body = document.getElementById('familyDialogBody');
+    const error = familyDialog.querySelector('[role=alert]');
+    const counts = familyOptions(catalog);
+    counts.delete('');
+    counts.delete('unclassified');
+    title.textContent = classificationText('manage');
+    error.textContent = '';
+    body.textContent = counts.size ? '' : classificationText('enterFamily');
+    for (const [source, count] of counts) {
+        const row = document.createElement('div');
+        row.className = 'family-action';
+        row.innerHTML = '<strong>' + escapeHtml(source) + '</strong><small>' + t('messages.samplesCount', count) +
+            '</small><button class="btn-outline">' + classificationText('edit') + '</button>';
+        row.querySelector('button').onclick = () => edit(source);
+        body.append(row);
+    }
+    if (!familyDialog.open) familyDialog.showModal();
+
+    function actions(label, cancel, next) {
+        const footer = document.createElement('footer');
+        footer.innerHTML = '<button class="btn-outline">' + t('exportSelection.cancel') +
+            '</button><button class="btn-primary">' + label + '</button>';
+        footer.firstChild.onclick = cancel;
+        footer.lastChild.onclick = next;
+        body.append(footer);
+    }
+
+    function edit(source) {
+        title.textContent = classificationText('editFamily');
+        error.textContent = '';
+        body.innerHTML = '<strong>' + escapeHtml(source) + '</strong><input type="text" list="familyOptions"><p>' +
+            classificationText('editHint') + '</p>';
+        const input = body.querySelector('input');
+        input.value = source;
+        input.setAttribute('aria-label', title.textContent);
+        input.select();
+        actions(classificationText('next'), manageFamilies, () => {
+            const target = input.value.trim();
+            if (!target || target === source || target === 'unclassified') {
+                error.textContent = classificationText('invalidFamily');
+                return;
+            }
+            confirmFamily(source, target);
+        });
+    }
+
+    function confirmFamily(source, target) {
+        const n = counts.get(source), m = counts.get(target) || 0;
+        const operation = classificationText(m ? 'merge' : 'rename');
+        title.textContent = classificationText('confirm', operation);
+        error.textContent = '';
+        const group = (name, count) => '<div><strong>' + escapeHtml(name) + '</strong><small>' +
+            t('messages.samplesCount', count) + '</small></div>';
+        body.innerHTML = '<div class="family-merge">' + group(source, n) + (m ? '＋' + group(target, m) : '') +
+            ' → ' + group(target, n + m) + '</div><p>' + classificationText('scope', n) + '</p>';
+        actions(operation, () => edit(source), async event => {
+            const confirm = event.currentTarget;
+            confirm.disabled = true;
+            const original = originalData;
+            const version = sampleETag;
+            try {
+                const response = await fetch('/api/families/rename', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', ...(version ? {'If-Match': version} : {})},
+                    body: JSON.stringify({source, target, merge: !!m, source_count: n, target_count: m, sample_id: currentSampleId})
+                });
+                const result = await response.json();
+                if (!response.ok) {
+                    await loadSampleList(searchInput.value, true);
+                    throw new Error(result.error);
+                }
+                if (original === originalData && version === sampleETag && sampleVersion(response)) {
+                    if (familyInput.value === source) familyInput.value = target;
+                    original.family = target;
+                    sampleETag = sampleVersion(response);
+                }
+                if (familyFilter === source) familyFilter = target;
+                familyDialog.close();
+                await loadSampleList(searchInput.value, true);
+            } catch (err) {
+                error.textContent = err.message;
+            } finally {
+                confirm.disabled = false;
+            }
+        });
+    }
+}
+
 // ---- Init ----
 document.addEventListener('DOMContentLoaded', async () => {
     updateI18n(); // 初始化语言界面
@@ -306,6 +679,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     loadSampleList();
     syncGrowingTasks();
+    bindClassification();
     bindEvents();
     bindTextareaResize();
     checkMsStatus(); // 检查 Microsoft To Do 连接状态
@@ -560,6 +934,11 @@ function bindEvents() {
     // Keyboard - Escape
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+            if (familyDialog.open) return;
+            if (!filterMenu.hidden) {
+                filterMenu.hidden = true;
+                return;
+            }
             if (imageModal.style.display !== 'none') closeModal();
             closeSidebar();
         }
@@ -742,14 +1121,34 @@ function updateCalcDisplays() {
 // ============================================================
 // Sample List
 // ============================================================
-async function loadSampleList(query = '') {
+async function loadSampleList(query = '', refreshCatalog = false) {
+    const requestId = ++listRequest;
+    if (hasListFilter()) isReorderMode = false;
+    updateReorderBtn();
     try {
         let url = query ? `/api/samples?q=${encodeURIComponent(query)}` : '/api/samples';
         // 添加排序参数
         const sep = url.includes('?') ? '&' : '?';
         url += `${sep}sort=${sortMode}`;
         const resp = await fetch(url);
-        const samples = await resp.json();
+        if (!resp.ok) throw new Error(t('messages.loadListFailed'));
+        const rows = await resp.json();
+        let allRows = rows;
+        if (query && (refreshCatalog || !catalog.length)) {
+            const all = await fetch('/api/samples');
+            if (!all.ok) throw new Error(t('messages.loadListFailed'));
+            allRows = await all.json();
+        }
+        if (requestId !== listRequest) return;
+        if (!query || allRows !== rows) {
+            catalog = allRows;
+            const families = [...familyOptions(catalog).keys()].filter(k => k && k !== 'unclassified');
+            document.getElementById('familyOptions').replaceChildren(...families.map(v => new Option(v, v)));
+            if (!familyOptions(catalog).has(familyFilter)) familyFilter = '';
+        }
+        if (!dopantOptions(catalog.filter(s => matchesFamily(s, familyFilter))).has(dopantFilter)) dopantFilter = '';
+        updateFilters();
+        const samples = rows.filter(s => matchesFamily(s, familyFilter) && matchesDopant(s, dopantFilter));
 
         sampleCountEl.dataset.count = samples.length;
         sampleCountEl.textContent = t('messages.samplesCount', samples.length);
@@ -760,13 +1159,13 @@ async function loadSampleList(query = '') {
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                         <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
                     </svg>
-                    <p>${query ? t('messages.noMatch') : t('messages.noSamples')}</p>
+                    <p>${hasListFilter() ? t('messages.noMatch') : t('messages.noSamples')}</p>
                 </li>`;
             return;
         }
 
         const isManual = sortMode === 'manual';
-        const canDrag = isManual && isFullscreenList() && isReorderMode;
+        const canDrag = isManual && isFullscreenList() && isReorderMode && !hasListFilter();
         sampleList.innerHTML = samples.map(s => `
             <li class="sample-item ${s.id === currentSampleId ? 'active' : ''}" 
                 data-id="${escapeHtml(s.id)}"
@@ -794,6 +1193,7 @@ async function loadSampleList(query = '') {
                 </div>
                 <div class="sample-item-actual-product"><span data-i18n="form.fields.actualProduct">${t('form.fields.actualProduct')}</span>：${escapeHtml(s.actual_product || '\u2014')}</div>
                 <div class="sample-item-date">${formatDate(s.sintering_start || s.created_at)}</div>
+                <div class="sample-meta">${classificationBadges(s)}</div>
             </li>
         `).join('');
 
@@ -884,6 +1284,7 @@ function createNewSample() {
     sampleIdInput.disabled = false;
     targetProductInput.value = '';
     growthMethodInput.value = '';
+    fillClassification({});
     actualProductInput.value = '';
     growthProcessZhFieldInput.value = '';
     growthProcessEnFieldInput.value = '';
@@ -933,6 +1334,7 @@ function fillForm(sample) {
     sampleIdInput.disabled = false; // 允许修改 ID
     targetProductInput.value = sample.target_product || '';
     growthMethodInput.value = sample.growth_method || '';
+    fillClassification(sample);
     actualProductInput.value = sample.actual_product || '';
     growthProcessZhFieldInput.value = sample.growth_process || '';
     growthProcessEnFieldInput.value = sample.growth_process_en || '';
@@ -1043,6 +1445,8 @@ async function saveSample() {
         return;
     }
 
+    if (!addChip('dopants') || !addChip('tags')) return;
+
     // Capture sample ID at start to detect navigation during async save
     const savingForSampleId = currentSampleId || id;
     const savingSelection = selectionRequest;
@@ -1087,6 +1491,8 @@ async function saveSample() {
     const data = {
         id: id,
         target_product: targetProductInput.value.trim(),
+        family: familyInput.value.trim(),
+        ...chipValues,
         growth_method: growthMethodInput.value.trim(),
         actual_product: actualProductInput.value.trim(),
         status: statusVal,
@@ -1163,7 +1569,7 @@ async function saveSample() {
             console.log(`[saveSample] Skipped form update: saved ${saved.id} but now viewing ${currentSampleId}`);
         }
 
-        await loadSampleList(searchInput.value);
+        await loadSampleList(searchInput.value, true);
         showToast(t('messages.saveSuccess'), 'success');
 
         // 显示 To Do 同步结果
@@ -1210,6 +1616,7 @@ async function deleteSample() {
         });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
 
+        catalog = [];
         if (selectionRequest !== deletingSelection) return loadSampleList(searchInput.value);
         showToast(t('messages.deleteSuccess'), 'success');
         sampleForm.style.display = 'none';
@@ -1239,6 +1646,7 @@ function copySample() {
     // 保留的字段：目标产物、生长方法、中英文生长流程、元素比例、质量
     targetProductInput.value = originalData.target_product || '';
     growthMethodInput.value = originalData.growth_method || '';
+    fillClassification({...originalData, tags: []});
     actualProductInput.value = '';
     growthProcessZhFieldInput.value = originalData.growth_process || '';
     growthProcessEnFieldInput.value = originalData.growth_process_en || '';
@@ -2437,6 +2845,7 @@ function handleDragEnd() {
 }
 
 async function saveReorder() {
+    if (hasListFilter()) return;
     const items = sampleList.querySelectorAll('.sample-item');
     const orderedIds = Array.from(items).map(item => item.dataset.id).filter(Boolean);
 
@@ -2502,7 +2911,7 @@ function updateReorderBtn() {
     if (!btn) return;
 
     // 只在全屏 + 手动排序模式下显示按钮
-    const shouldShow = sortMode === 'manual' && isFullscreenList();
+    const shouldShow = sortMode === 'manual' && isFullscreenList() && !hasListFilter();
     btn.style.display = shouldShow ? 'inline-flex' : 'none';
 
     if (isReorderMode) {
