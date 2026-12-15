@@ -190,6 +190,51 @@ test('export selects current filter initially and keeps checks across filters', 
 });
 
 
+for (const missing of ['family', 'dopant']) {
+    test(`export starts empty when the filtered ${missing} disappears`, async t => {
+        const w = await openEditor(t);
+        const el = id => w.document.getElementById(id);
+        let rows = [
+            {id: 'A', family: 'NiBiTe', dopants: ['Co']},
+            {id: 'B', family: 'FeSe', dopants: ['Co']},
+            {id: 'C', family: 'NiBiTe', dopants: ['Fe']},
+        ];
+        w.fetch = async () => ({ok: true, json: async () => rows});
+        w.editor.bindClassification();
+        await w.editor.loadSampleList();
+        el('byFamily').click();
+        el('classificationMenu').querySelector('[title="NiBiTe"]').click();
+        await w.editor.loadSampleList();
+        el('byDopant').click();
+        el('classificationMenu').querySelector('[title="Co"]').click();
+        await w.editor.loadSampleList();
+        rows = rows.filter(s => missing === 'family' ? s.family !== 'NiBiTe' : s.id !== 'A');
+        // A concurrent list refresh can reset the sidebar while export is still loading.
+        let finish;
+        w.fetch = async url => ({
+            ok: true, json: () => url === '/api/samples' ? new Promise(resolve => { finish = resolve; }) : rows,
+        });
+        const opening = w.editor.openExportSelection(missing === 'family' ? 'csv' : 'pptx');
+        await w.editor.loadSampleList();
+        finish(rows);
+        await opening;
+        assert.equal(el('exportFamily').value, 'NiBiTe');
+        assert.equal(el('exportDopant').value, 'Co');
+        assert.equal(el('exportDopant').selectedOptions[0].textContent, 'Co (0)');
+        assert.equal(el('exportSelectionList').querySelectorAll('input:checked').length, 0);
+        assert.equal(el('exportSelectionConfirmBtn').disabled, true);
+        assert.equal(el('exportSelectionSelectAllBtn').disabled, true);
+        assert.equal(w.document.querySelector('.export-selection-empty').hidden, false);
+
+        el('exportFamily').value = 'FeSe';
+        el('exportFamily').dispatchEvent(new w.Event('change'));
+        assert.equal(el('exportSelectionConfirmBtn').disabled, true);
+        w.editor.setExportSelectionChecked(true);
+        assert.deepEqual([...el('exportSelectionList').querySelectorAll('input:checked')].map(c => c.value), ['B']);
+        assert.equal(el('exportSelectionConfirmBtn').disabled, false);
+    });
+}
+
 test('initial language render works before the first export and with no samples', async t => {
     const w = await openEditor(t);
     w.editor.updateI18n();
@@ -225,6 +270,7 @@ for (const [type, flag, filename] of [
     await w.editor.loadSampleList();
     await w.editor.selectSample('B');
     w.editor.notes.value = 'draft';
+    el('family').value = '  Old  ';
     el('manageFamilies').click();
     dialog.querySelector('.family-action button').click();
     dialog.querySelector('input').value = 'New';
@@ -240,6 +286,7 @@ for (const [type, flag, filename] of [
     assert.equal(writes[2].headers['If-Match'], '"uploaded"');
     assert.equal(JSON.parse(writes[2].body)[flag], 1);
     assert.equal(JSON.parse(writes[2].body).notes, 'draft');
+    assert.equal(JSON.parse(writes[2].body).family, 'New');
 });
 
 

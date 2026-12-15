@@ -686,7 +686,7 @@ function manageFamilies() {
                 }
                 if (!response.ok) throw new Error(result.error);
                 if (original === originalData && version === sampleETag && sampleVersion(response)) {
-                    if (familyInput.value === source) familyInput.value = target;
+                    if (familyInput.value.trim() === source) familyInput.value = target;
                     original.family = target;
                     original.updated_at = result.updated_at;
                     sampleETag = sampleVersion(response);
@@ -2510,7 +2510,9 @@ function getExportStatusLabel(status) {
 const exportFamily = document.getElementById('exportFamily');
 const exportDopant = document.getElementById('exportDopant');
 
-function setFilterOptions(select, counts, current) {
+function setFilterOptions(select, counts, current, keepMissing = false) {
+    // A filter lost during refresh must start with zero matches, never a broader selection.
+    if (keepMissing && !counts.has(current)) counts.set(current, 0);
     select.replaceChildren(...Array.from(counts, ([key, count]) =>
         new Option(filterLabel(key, select === exportFamily) + ' (' + count + ')', key)));
     select.value = counts.has(current) ? current : '';
@@ -2530,8 +2532,6 @@ function updateExportSelectionCount() {
 // Keep each checkbox mounted so changing filters preserves the selection.
 function filterExportRows(initial = false) {
     const family = exportFamily.value;
-    const matching = exportSelectionSamples.filter(s => matchesFamily(s, family));
-    setFilterOptions(exportDopant, dopantOptions(matching), initial ? dopantFilter : exportDopant.value);
     let visible = 0;
     exportSelectionSamples.forEach((sample, index) => {
         const row = exportSelectionList.children[index];
@@ -2548,8 +2548,12 @@ function filterExportRows(initial = false) {
 function renderExportSelectionSamples(samples) {
     if (!exportSelectionList) return;
     exportSelectionList.replaceChildren();
-    setFilterOptions(exportFamily, familyOptions(samples), familyFilter);
-    exportFamily.onchange = exportDopant.onchange = () => filterExportRows();
+    exportFamily.onchange = () => {
+        const matching = exportSelectionSamples.filter(s => matchesFamily(s, exportFamily.value));
+        setFilterOptions(exportDopant, dopantOptions(matching), exportDopant.value);
+        filterExportRows();
+    };
+    exportDopant.onchange = () => filterExportRows();
     samples.forEach(sample => {
         const item = document.createElement('label');
         item.className = 'export-selection-item';
@@ -2599,6 +2603,7 @@ function closeExportSelection(force = false) {
 async function openExportSelection(format) {
     if (!exportSelectionModal || !exportSelectionList || exportSelectionBusy) return;
     const requestId = ++exportSelectionRequestId;
+    const initialFamily = familyFilter, initialDopant = dopantFilter;
     pendingExportFormat = format === 'pptx' ? 'pptx' : 'csv';
     exportSelectionModal.hidden = false;
     exportSelectionList.textContent = t('messages.exportSelectionLoading');
@@ -2617,6 +2622,9 @@ async function openExportSelection(format) {
         if (!Array.isArray(samples)) throw new Error('invalid sample list');
         if (requestId !== exportSelectionRequestId) return;
         exportSelectionSamples = samples;
+        setFilterOptions(exportFamily, familyOptions(samples), initialFamily, true);
+        setFilterOptions(exportDopant, dopantOptions(samples.filter(s => matchesFamily(s, initialFamily))),
+                         initialDopant, true);
         renderExportSelectionSamples(samples);
         exportSelectionClearAllBtn.disabled = false;
     } catch (e) {
