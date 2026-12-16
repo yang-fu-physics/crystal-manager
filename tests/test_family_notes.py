@@ -60,3 +60,30 @@ def test_merge_conflicts_and_archive(client):
     models.delete_sample('3')
     assert client.delete(url, headers=headers).status_code == 204
     assert client.get('/api/families').json == []
+
+
+def test_history_diff_is_bound_to_current_revision(client):
+    models.create_sample({'id': '1', 'family': 'A'})
+    past = write(client, 'A', 'first\nold').json
+    current = write(client, 'A', 'first\nnew').json
+    url = '/api/family-note/history?name=A&id=' + str(past['id'])
+    headers = {'If-Match': '"' + current['version'] + '"'}
+    detail = client.get(url, headers=headers).json
+    assert detail['content'] == past['content']
+    assert detail['diff'][-2:] == ['-old', '+new']
+    write(client, 'A', 'third')
+    assert client.get(url, headers=headers).status_code == 409
+
+
+def test_merge_two_zero_sample_journals_requires_explicit_consent(client):
+    for name in 'AB':
+        models.create_sample(dict(id=name, family=name))
+        write(client, name, 'text ' + name)
+        models.delete_sample(name)
+    a, b = client.get('/api/families').json
+    data = dict(source='A', target='B', source_count=0, target_count=0,
+                source_version=a['version'], target_version=b['version'])
+    assert client.post('/api/families/rename', json=data).status_code == 409
+    assert client.post('/api/families/rename', json=dict(data, merge=True)).status_code == 200
+    assert client.get('/api/families/B').json['content'] == 'text B\n\n---\n\n## 合并自 A\n\ntext A'
+    assert len(client.get('/api/family-note/history?name=B').json) == 3

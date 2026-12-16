@@ -76,8 +76,8 @@ def check_login():
                 or not compare_digest(authorization[1].encode('utf-8'), read_token.encode('utf-8'))):
             return jsonify(error='只读令牌无效或未启用'), 401, {'WWW-Authenticate': 'Bearer'}
         if request.method not in ('GET', 'HEAD') or request.endpoint not in (
-                'list_samples', 'get_sample', 'download_sample_attachment'):
-            return jsonify(error='只读令牌仅允许检索、读取样品和下载样品附件'), 403
+                'list_samples', 'get_sample', 'download_sample_attachment', 'families.index', 'families.detail'):
+            return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录'), 403
         g.read_only_token = True
         return
     allowed = ['login_page', 'do_login', 'static', 'auth_microsoft', 'auth_callback']

@@ -2,6 +2,7 @@ translations.zh.journal = {
     card: {saved: '研究记录已保存，30 分钟内可撤销。', undone: '已撤销，历史版本已保留。',
         uncertain: '请重新打开研究记录核对保存状态。', undoUncertain: '请重新打开研究记录核对撤销状态。'},
     create: '新建研究记录', replace: '局部替换', append: '追加研究记录', rewrite: '替换全文', undo: '确认撤销「{0}」的研究记录修改？',
+    export: '导出 MD', missingFamily: '找不到该体系或版本，请先保存样品的体系名称或刷新。', mergeConflict: '样品数或研究记录已变化，请重新确认。',
     title: '体系研究记录', back: '← 返回研究记录', open: '查看记录', empty: '还没有研究记录，点击编辑开始记录。',
     history: '版本历史', manual: '手动', ai: 'AI', merge: '合并', restore: '恢复', restored: '恢复自', merged: '合并自',
     full: '全文预览', compare: '与当前对比', current: '当前', restoreBtn: '恢复此版本', same: '正文相同',
@@ -21,7 +22,8 @@ translations.en.journal = {
         uncertain: 'Reopen the journal to verify the save.', undoUncertain: 'Reopen the journal to verify the undo.'},
     create: 'Create journal', replace: 'Replace excerpt', append: 'Append to journal', rewrite: 'Replace journal',
     undo: 'Undo this journal edit for “{0}”?',
-    title: 'Family journal', back: '← Back to journal', open: 'View journal', empty: 'No entries yet. Choose Edit to start writing.',
+    export: 'Export MD', missingFamily: 'Family or version not found. Save the sample family or refresh.',
+    mergeConflict: 'The sample count or journal changed. Review the operation again.', title: 'Family journal', back: '← Back to journal', open: 'View journal', empty: 'No entries yet. Choose Edit to start writing.',
     history: 'Version history', manual: 'Manual', ai: 'AI', merge: 'Merge', restore: 'Restore', restored: 'Restored from', merged: 'Merged from',
     full: 'Preview', compare: 'Compare with current', current: 'Current', restoreBtn: 'Restore version', same: 'Identical text',
     restoreAsk: 'Restore this text as a new version? All existing versions will be kept.',
@@ -56,7 +58,7 @@ const journal = (() => {
     const link = byId('journalLink'), back = byId('journalBack'), sampleButton = byId('sampleJournal');
     const mobile = window.matchMedia('(max-width: 768px)');
     let doc = null, draft = null, saving = false, sampleDirty = false;
-    let lastFamily = '', lastTop = 0, tab = 'source';
+    let lastFamily = '', lastTop = 0, tab = 'source', renderedCatalog;
     const expanded = new Set();
 
     function button(text, click, className = 'btn-outline') {
@@ -100,11 +102,16 @@ const journal = (() => {
         if (drawer.open) drawer.close();
     }
 
+    function errorMessage(message) {
+        if (message.includes('100,000')) return j('tooLong');
+        if (message.includes('不存在') || message.includes('未找到')) return j('missingFamily');
+        return currentLang === 'zh' ? message : j('failed');
+    }
     async function request(url, options) {
         const res = await fetch(url, options);
         if (res.status === 204) return true;
         const data = await res.json();
-        if (!res.ok) throw new Error(res.status === 409 ? j('conflict') : data.error || j('failed'));
+        if (!res.ok) throw new Error(res.status === 409 ? j('conflict') : errorMessage(data.error));
         return data;
     }
     function report(error) {
@@ -186,9 +193,8 @@ const journal = (() => {
         link.hidden = !familyFilter || familyFilter === 'unclassified';
         link.classList.toggle('selected', doc?.family === familyFilter);
         if (doc && draft === null) {
-            overview();
-            const article = page.querySelector('article');
-            if (doc.content) markdown(article, doc.content);
+            if (renderedCatalog !== catalog) render();
+            else overview();
         }
     }
     mobile.addEventListener('change', filters);
@@ -365,9 +371,18 @@ const journal = (() => {
             choose(tab);
             return;
         }
+        renderedCatalog = catalog;
+        const download = button(j('export'), () => {
+            const file = document.createElement('a');
+            file.download = doc.family.replace(/[\\/:*?"<>|]/g, '_') + '.md';
+            file.href = URL.createObjectURL(new Blob([doc.content], {type: 'text/markdown;charset=utf-8'}));
+            file.click();
+            setTimeout(() => URL.revokeObjectURL(file.href), 1000);
+        });
+        download.disabled = !doc.id;
         const history = button(j('history'), showHistory);
         history.disabled = !doc.id;
-        actions.append(history, button(j('edit'), () => {
+        actions.append(history, download, button(j('edit'), () => {
             draft = doc.content;
             tab = panel.clientWidth > 820 ? 'split' : 'source';
             render();
@@ -452,7 +467,7 @@ const journal = (() => {
             list.firstChild?.click();
         } catch (e) { report(e); }
     }
-    return {filters, management, sampleLink, families, renamed, allowManagement, canLeave, leaveForSample,
+    return {errorMessage, filters, management, sampleLink, families, renamed, allowManagement, canLeave, leaveForSample,
         language() { if (doc) render(); },
         resetSample() { sampleDirty = false; },
         allowAI(name) {

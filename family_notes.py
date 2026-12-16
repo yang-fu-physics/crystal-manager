@@ -102,11 +102,15 @@ def response(doc):
     return result
 
 
+@api.get('/api/families/<path:name>')
+def detail(name):
+    with closing(models.get_db()) as conn:
+        return response(get(conn, models.family_name(name)))
+
+
 @api.get('/api/family-note')
 def read():
-    name = models.family_name(request.args.get('name'))
-    with closing(models.get_db()) as conn:
-        return response(get(conn, name))
+    return detail(request.args.get('name'))
 
 
 def changes(before, after):

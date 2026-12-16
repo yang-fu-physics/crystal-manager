@@ -327,14 +327,14 @@ test('a count conflict rebuilds the confirmation, then returns to management if 
     assert.equal(requests.length, 1);
     assert.deepEqual([...dialog.querySelectorAll('.family-merge small')].map(e => e.textContent),
         ['2 个样品', '1 个样品', '3 个样品']);
-    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+    assert.match(dialog.querySelector('[role=alert]').textContent, /重新确认/);
     next();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests[1].merge, true);
     assert.equal(requests[1].source_count, 2);
     assert.equal(requests[1].target_count, 1);
     assert.equal(dialog.querySelector('.family-action strong').textContent, 'B');
-    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+    assert.match(dialog.querySelector('[role=alert]').textContent, /重新确认/);
 });
 
 test('plus adds typed text, falls back to suggestions on empty and keeps invalid input', async t => {

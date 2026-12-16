@@ -42,7 +42,7 @@ const translations = {
             merge: "合并",
             rename: "重命名",
             confirm: "确认{0}材料体系？",
-            scope: "仅更改 {0} 个样品的体系名称，编号、附件和其他字段保持不变。",
+            scope: "同步迁移体系记录及历史。涉及 {0} 个样品，编号、附件和其他字段保持不变。",
         },
         title: "晶体材料样品管理系统",
         nav: { sampleList: "样品列表", logoutTitle: "退出登录", logout: "🔒 退出", exportTitle: "导出样品数据", export: "导出", exportPptxTitle: "导出 PPTX", exportPptx: "导出 PPTX" },
@@ -116,7 +116,7 @@ const translations = {
             merge: "Merge",
             rename: "Rename",
             confirm: "{0} sample families?",
-            scope: "Only the family of {0} samples will change. IDs, files and other fields are preserved.",
+            scope: "Move the journal and history along with {0} samples. IDs, files and other sample fields are preserved.",
         },
         title: "Crystal Sample Management",
         nav: { sampleList: "Sample List", logoutTitle: "Logout", logout: "🔒 Logout", exportTitle: "Export Sample Data", export: "Export", exportPptxTitle: "Export PPTX", exportPptx: "Export PPTX" },
@@ -644,9 +644,10 @@ async function manageFamilies(retry) {
     function edit(source) {
         title.textContent = classificationText('editFamily');
         error.textContent = '';
-        body.innerHTML = '<strong>' + escapeHtml(source) + '</strong><input type="text" list="familyOptions"><p>' +
+        body.innerHTML = '<strong>' + escapeHtml(source) + '</strong><input type="text" list="mergeFamilies"><datalist id="mergeFamilies"></datalist><p>' +
             classificationText('editHint') + '</p>';
         const input = body.querySelector('input');
+        body.querySelector('datalist').replaceChildren(...[...counts.keys()].filter(k => k !== source).map(k => new Option(k, k)));
         input.value = source;
         input.setAttribute('aria-label', title.textContent);
         input.select();
@@ -694,10 +695,10 @@ async function manageFamilies(retry) {
                 if (response.status === 409) {
                     await loadSampleList(searchInput.value, true);
                     if (!familyDialog.open || !confirm.isConnected) return;
-                    await manageFamilies({source, target, message: result.error});
+                    await manageFamilies({source, target, message: t('journal.mergeConflict')});
                     return;
                 }
-                if (!response.ok) throw new Error(result.error);
+                if (!response.ok) throw new Error(journal.errorMessage(result.error));
                 if (original === originalData && version === sampleETag && sampleVersion(response)) {
                     if (familyInput.value.trim() === source) familyInput.value = target;
                     original.family = target;
@@ -1220,7 +1221,7 @@ async function loadSampleList(query = '', refreshCatalog = false) {
         const canDrag = isManual && isFullscreenList() && isReorderMode && !hasListFilter();
         sampleList.innerHTML = samples.map(s => `
             <li class="sample-item ${s.id === currentSampleId ? 'active' : ''}" 
-                data-id="${escapeHtml(s.id)}"
+                data-id="${escapeHtml(s.id).replaceAll('"', '&quot;')}"
                 ${canDrag ? 'draggable="true"' : ''}>
                 <div class="sample-item-id" style="align-items: flex-start;">
                     <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
@@ -1267,7 +1268,6 @@ function sampleVersion(response) {
 }
 
 async function selectSample(id, scrollToTop = true) {
-    if (!journal.canLeave()) return false;
     const requestId = ++selectionRequest;
     closeSidebar(); // auto-close on mobile
 
@@ -1276,7 +1276,7 @@ async function selectSample(id, scrollToTop = true) {
         if (!resp.ok) throw new Error(t('messages.fetchSampleFailed'));
         const sample = await resp.json();
 
-        if (requestId !== selectionRequest) return;
+        if (requestId !== selectionRequest || !journal.canLeave()) return false;
         journal.leaveForSample();
         currentSampleId = id;
         isNewSample = false;
@@ -1656,6 +1656,7 @@ function cancelEdit() {
     } else if (originalData) {
         // 恢复原始数据
         fillForm(originalData);
+        journal.resetSample();
         showToast(t('messages.restoredOriginal'), 'info');
     }
     updateChatContext();
