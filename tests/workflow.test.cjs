@@ -13,8 +13,12 @@ async function openEditor(t) {
     await new Promise(resolve => w.addEventListener('load', resolve));
     w.updateChatContext = () => {};
     w.updateChatLanguage = () => {};
-    w.eval(fs.readFileSync('static/js/app.js', 'utf8') +
-        '\nwindow.editor = {updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
+    w.matchMedia = () => ({matches: false, addEventListener() {}});
+    for (const file of ['markdown-it.umd.min', 'markdown-it-dollarmath.umd.min', 'katex.min']) {
+        w.eval(fs.readFileSync('static/js/vendor/' + file + '.js', 'utf8'));
+    }
+    w.eval(['app', 'markdown', 'journal'].map(file => fs.readFileSync('static/js/' + file + '.js', 'utf8')).join('\n') +
+        '\nwindow.editor = {journal, updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
     return w;
 }
 
@@ -257,6 +261,7 @@ for (const [type, flag, filename] of [
     const writes = [];
     w.fetch = async (url, options = {}) => {
         if (options.body) writes.push(options);
+        if (url === '/api/families') return {ok: true, json: async () => [{name: sample.family, count: 1}]};
         if (url === '/api/families/rename') {
             sample.family = 'New';
             sample.updated_at = 't2';
@@ -272,6 +277,7 @@ for (const [type, flag, filename] of [
     w.editor.notes.value = 'draft';
     el('family').value = '  Old  ';
     el('manageFamilies').click();
+    await new Promise(resolve => setImmediate(resolve));
     dialog.querySelector('.family-action button').click();
     dialog.querySelector('input').value = 'New';
     dialog.querySelector('footer button:last-child').click();
@@ -297,6 +303,11 @@ test('a count conflict rebuilds the confirmation, then returns to management if 
     const requests = [];
     let rows = [{id: '1', family: 'A'}];
     w.fetch = async (url, options) => {
+        if (url === '/api/families') {
+            const names = rows.map(r => r.family);
+            return {ok: true, json: async () => [...new Set(names)].map(name =>
+                ({name, count: names.filter(k => k === name).length}))};
+        }
         if (url !== '/api/families/rename') return {ok: true, json: async () => rows};
         requests.push(JSON.parse(options.body));
         rows = requests.length === 1 ? [...rows, {id: '2', family: 'A'}, {id: '3', family: 'B'}] :
@@ -306,6 +317,7 @@ test('a count conflict rebuilds the confirmation, then returns to management if 
     w.editor.bindClassification();
     await w.editor.loadSampleList();
     w.document.getElementById('manageFamilies').click();
+    await new Promise(resolve => setImmediate(resolve));
     dialog.querySelector('.family-action button').click();
     dialog.querySelector('input').value = 'B';
     const next = () => dialog.querySelector('footer button:last-child').click();
@@ -371,4 +383,54 @@ test('filter triggers toggle and keep stable family and element ordering', async
         }
         rows.reverse();
     }
+});
+
+test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const all = s => [...w.document.querySelectorAll(s)];
+    const rows = Array.from({length: 12}, (_, i) => ({
+        id: i ? 'H' + i : '晶 体.01', family: 'A', is_successful: i < 8 ? 1 : i === 8 ? 0 : i - 7,
+        dopants: i === 8 ? ['Co'] : [], actual_product: 'Measured', growth_method: 'Flux',
+        created_at: new Date(2025, 0, i + 1).toISOString(),
+    }));
+    const content = '[[晶 体.01]] [[missing]] `[[H1]]`\n\n- [x] tight\n\n## Tasks\n- [ ] one\n\n- [x] two\n' +
+        '\n<script>bad()</script> [x](javascript:alert(1)) [web](https://example.org) [bad](file:///tmp) $x$';
+    w.fetch = async url => ({ok: true, headers: {get: () => null}, json: async () =>
+        url.startsWith('/api/family-note') ? {family: 'A', content, version: 'a'} :
+            url.includes('/api/samples/') ? rows[0] : rows});
+    await w.editor.loadSampleList();
+    el('#family').value = 'A';
+    el('#sampleJournal').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(w.editor.journal.family, 'A');
+    assert.equal(all('#journalOverview .status-dot.success').length, 6);
+    assert.equal(all('#journalOverview .status-dot.fail').length, 0);
+    assert.equal(all('#journalOverview .status-dot').length, 9);
+    assert.equal(el('#journalOverview .journal-chip').textContent, 'H7');
+    assert.match(el('#journalOverview .journal-chip').title, /Measured.*\n.*Flux/);
+    assert.doesNotMatch(el('#journalOverview').textContent, /%/);
+    el('#journalOverview .journal-more').click();
+    assert.equal(all('#journalOverview .status-dot.success').length, 8);
+    assert.equal(all('.journal-task input:disabled').length, 3);
+    assert.equal(all('.journal-ref').length, 2);
+    assert.equal(el('.journal-ref').textContent, '晶 体.01');
+    assert.equal(el('.journal-ref:disabled').textContent, 'missing');
+    assert.equal(all('#journal article a').length, 1);
+    assert.equal(all('#journal article script').length, 0);
+    assert.ok(el('#journal article math'));
+    all('.journal-filters button').find(b => b.textContent.includes('Co')).click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(all('.sample-item').length, 1);
+    assert.match(el('#journalOverview p').textContent, /暂无非失败/);
+    el('#journal .btn-primary').click();
+    el('#journalText').value = 'draft';
+    el('#journalText').dispatchEvent(new w.Event('input'));
+    w.confirm = () => false;
+    await w.editor.selectSample('H1');
+    assert.equal(el('#journalText').value, 'draft');
+    w.confirm = () => true;
+    await w.editor.selectSample('H1');
+    assert.equal(w.editor.journal.family, undefined);
+    assert.equal(el('#journalBack').hidden, false);
 });

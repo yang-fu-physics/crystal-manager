@@ -1,6 +1,7 @@
 """Append-only family journals. The latest snapshot is also the current document."""
 from contextlib import closing
 import hashlib
+from difflib import unified_diff
 
 from flask import Blueprint, jsonify, request
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
@@ -108,12 +109,21 @@ def read():
         return response(get(conn, name))
 
 
+def changes(before, after):
+    return list(unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                             fromfile='before', tofile='after', n=2, lineterm=''))[2:]
+
+
 @api.get('/api/family-note/history')
 def history():
     name = models.family_name(request.args.get('name'))
     with closing(models.get_db()) as conn:
         if 'id' in request.args:
-            result = jsonify(version(conn, name, request.args.get('id', type=int)))
+            past = version(conn, name, request.args.get('id', type=int))
+            current = get(conn, name)
+            if not request.if_match.contains_weak(current['version']):
+                raise Conflict('研究记录已变化，请重新加载')
+            result = jsonify(**past, diff=changes(past['content'], current['content']))
         else:
             result = jsonify([dict(r) for r in conn.execute(
                 'SELECT id,origin,source,summary,created_at FROM family_versions WHERE family=? ORDER BY id DESC',

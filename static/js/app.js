@@ -209,6 +209,7 @@ function updateI18n() {
     
     // 更新动态文本（如样品数量、表单标题、空列表提示）
     updateFilters();
+    journal.language();
     renderChips();
     if(sampleCountEl && sampleCountEl.dataset.count !== undefined) {
         sampleCountEl.textContent = t('messages.samplesCount', sampleCountEl.dataset.count);
@@ -394,6 +395,7 @@ function renderChips() {
 
 function fillClassification({family = '', dopants = null, tags = []}) {
     familyInput.value = family;
+    journal.sampleLink();
     chipValues = {dopants: dopants && [...dopants], tags: [...tags]};
     document.getElementById('dopants').value = '';
     document.getElementById('tags').value = '';
@@ -472,6 +474,7 @@ function filterLabel(key, isFamily) {
 }
 
 function updateFilters() {
+    journal.filters();
     for (const [button, key] of [[familyButton, familyFilter], [dopantButton, dopantFilter]]) {
         button.firstElementChild.textContent = button.title = filterLabel(key, button === familyButton);
         button.classList.toggle('selected', !!key);
@@ -599,17 +602,18 @@ function bindClassification() {
     document.addEventListener('scroll', event => {
         if (!filterMenu.contains(event.target)) filterMenu.hidden = true;
     }, true);
-    document.getElementById('manageFamilies').onclick = manageFamilies;
+    document.getElementById('manageFamilies').onclick = () => manageFamilies();
     familyDialog.querySelector('h3 button').onclick = () => familyDialog.close();
 }
 
-function manageFamilies() {
+async function manageFamilies(retry) {
     const title = document.getElementById('familyDialogTitle');
     const body = document.getElementById('familyDialogBody');
     const error = familyDialog.querySelector('[role=alert]');
-    const counts = familyOptions(catalog);
-    counts.delete('');
-    counts.delete('unclassified');
+    const entries = await journal.families();
+    if (!entries) return;
+    const counts = new Map(entries.map(row => [row.name, row.count]));
+    const versions = new Map(entries.map(row => [row.name, row.version]));
     title.textContent = classificationText('manage');
     error.textContent = '';
     body.textContent = counts.size ? '' : classificationText('enterFamily');
@@ -619,9 +623,14 @@ function manageFamilies() {
         row.innerHTML = '<strong>' + escapeHtml(source) + '</strong><small>' + t('messages.samplesCount', count) +
             '</small><button class="btn-outline">' + classificationText('edit') + '</button>';
         row.querySelector('button').onclick = () => edit(source);
+        journal.management(row, source, count, versions.get(source));
         body.append(row);
     }
     if (!familyDialog.open) familyDialog.showModal();
+    if (retry) {
+        if (counts.has(retry.source)) confirmFamily(retry.source, retry.target);
+        error.textContent = retry.message;
+    }
 
     function actions(label, cancel, next) {
         const footer = document.createElement('footer');
@@ -641,7 +650,7 @@ function manageFamilies() {
         input.value = source;
         input.setAttribute('aria-label', title.textContent);
         input.select();
-        actions(classificationText('next'), manageFamilies, () => {
+        actions(classificationText('next'), () => manageFamilies(), () => {
             const target = input.value.trim();
             if (!target || target === source || target === 'unclassified') {
                 error.textContent = classificationText('invalidFamily');
@@ -652,20 +661,24 @@ function manageFamilies() {
     }
 
     function confirmFamily(source, target) {
-        const current = familyOptions(catalog);
+        const current = counts;
         if (!current.has(source)) {
             manageFamilies();
             return;
         }
         const n = current.get(source), m = current.get(target) || 0;
-        const operation = classificationText(m ? 'merge' : 'rename');
+        const merge = current.has(target);
+        const operation = classificationText(merge ? 'merge' : 'rename');
         title.textContent = classificationText('confirm', operation);
         error.textContent = '';
         const group = (name, count) => '<div><strong>' + escapeHtml(name) + '</strong><small>' +
             t('messages.samplesCount', count) + '</small></div>';
-        body.innerHTML = '<div class="family-merge">' + group(source, n) + (m ? '＋' + group(target, m) : '') +
+        body.innerHTML = '<div class="family-merge">' + group(source, n) + (merge ? '＋' + group(target, m) : '') +
             ' → ' + group(target, n + m) + '</div><p>' + classificationText('scope', n) + '</p>';
+        const source_version = versions.get(source), target_version = versions.get(target);
+        if (source_version && target_version) body.append(t('journal.mergeWarning'));
         actions(operation, () => edit(source), async event => {
+            if (!journal.allowManagement(source, target)) return;
             const confirm = event.currentTarget;
             confirm.disabled = true;
             const original = originalData;
@@ -674,14 +687,14 @@ function manageFamilies() {
                 const response = await fetch('/api/families/rename', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', ...(version ? {'If-Match': version} : {})},
-                    body: JSON.stringify({source, target, merge: !!m, source_count: n, target_count: m, sample_id: currentSampleId})
+                    body: JSON.stringify({source, target, merge, source_version, target_version,
+                        source_count: n, target_count: m, sample_id: currentSampleId})
                 });
                 const result = await response.json();
                 if (response.status === 409) {
                     await loadSampleList(searchInput.value, true);
                     if (!familyDialog.open || !confirm.isConnected) return;
-                    confirmFamily(source, target);
-                    error.textContent = result.error;
+                    await manageFamilies({source, target, message: result.error});
                     return;
                 }
                 if (!response.ok) throw new Error(result.error);
@@ -693,7 +706,9 @@ function manageFamilies() {
                 }
                 if (familyFilter === source) familyFilter = target;
                 familyDialog.close();
+                journal.sampleLink();
                 await loadSampleList(searchInput.value, true);
+                journal.renamed(source, target);
             } catch (err) {
                 error.textContent = err.message;
             } finally {
@@ -1252,6 +1267,7 @@ function sampleVersion(response) {
 }
 
 async function selectSample(id, scrollToTop = true) {
+    if (!journal.canLeave()) return false;
     const requestId = ++selectionRequest;
     closeSidebar(); // auto-close on mobile
 
@@ -1261,6 +1277,7 @@ async function selectSample(id, scrollToTop = true) {
         const sample = await resp.json();
 
         if (requestId !== selectionRequest) return;
+        journal.leaveForSample();
         currentSampleId = id;
         isNewSample = false;
         sampleETag = sampleVersion(resp);
@@ -1311,6 +1328,8 @@ async function navigateSample(direction) {
 // Form Operations
 // ============================================================
 function createNewSample() {
+    if (!journal.canLeave()) return;
+    journal.leaveForSample();
     selectionRequest++;
     currentSampleId = null;
     isNewSample = true;
@@ -1468,7 +1487,7 @@ function showForm(title, showDelete, scrollToTop = true) {
     if (prevBtn) prevBtn.style.display = showDelete ? 'inline-flex' : 'none';
     if (nextBtn) nextBtn.style.display = showDelete ? 'inline-flex' : 'none';
     isEditing = true;
-
+    journal.resetSample();
     if (scrollToTop) {
         document.getElementById('mainPanel').scrollTop = 0;
     }
@@ -2488,6 +2507,7 @@ function showToast(message, type = 'info') {
 // Logout
 // ============================================================
 async function logout() {
+    if (!journal.canLeave()) return;
     if (!confirm(t('messages.confirmLogout'))) return;
     try {
         await fetch('/api/logout', { method: 'POST' });

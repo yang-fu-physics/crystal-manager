@@ -1,21 +1,3 @@
-/* Model replies are Markdown. Only a signed proposal can be confirmed. */
-const chatMarkdown = window.markdownit({html: false, breaks: true})
-    .use(window.markdownitDollarmath.dollarmathPlugin, {
-        allow_space: false,
-        allow_digits: false,
-        allow_labels: false,
-        renderer: (content, {displayMode}) => window.katex.renderToString(content, {
-            displayMode, output: 'mathml', throwOnError: false, trust: false,
-        }),
-    });
-chatMarkdown.renderer.rules.image = (tokens, index, options, env, renderer) =>
-    chatMarkdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children, options, env));
-chatMarkdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
-    tokens[index].attrSet('target', '_blank');
-    tokens[index].attrSet('rel', 'noopener noreferrer');
-    return renderer.renderToken(tokens, index, options);
-};
-
 const chatCopy = {
     zh: {
         title: 'AI 样品助手', close: '收起助手', history: '聊天记录',
@@ -261,7 +243,7 @@ function appendChatMessage(role, text, error = false, images = [], follow = true
     const body = chatElement('div', '', text);
     if (role === 'assistant' && !error) {
         body.className = 'ai-chat-markdown';
-        body.innerHTML = chatMarkdown.render(text);
+        body.innerHTML = safeMarkdown.render(text);
     }
     message.append(chatElement('small', '', chatText(role === 'user' ? 'user' : 'assistant')), body);
     if (images.length) {
@@ -523,7 +505,7 @@ async function sendChatMessage(event) {
                 const follow = chatIsNearBottom();
                 if (replyText) {
                     if (!replyBody) replyBody = appendChatMessage('assistant', '', false, [], false);
-                    replyBody.innerHTML = chatMarkdown.render(replyText);
+                    replyBody.innerHTML = safeMarkdown.render(replyText);
                 } else if (replyBody) {
                     replyBody.parentElement.remove();
                     replyBody = null;
