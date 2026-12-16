@@ -12,8 +12,9 @@ async function openEditor(t) {
     t.after(() => w.close());
     await new Promise(resolve => w.addEventListener('load', resolve));
     w.updateChatContext = () => {};
+    w.updateChatLanguage = () => {};
     w.eval(fs.readFileSync('static/js/app.js', 'utf8') +
-        '\nwindow.editor = {selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
+        '\nwindow.editor = {updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
     return w;
 }
 
@@ -122,4 +123,252 @@ test('EDX reorder cannot advance a stale draft or update a different sample', as
     assert.equal(editor.field.value, 'B');
     assert.equal(reads.filter(id => id === 'B').length, 1);
     assert.equal(w.document.querySelectorAll('.edx-card').length, 0);
+});
+
+
+test('classification chips, tag substring, copy and filter isolation', async t => {
+    const w = await openEditor(t);
+    const doc = w.document;
+    const el = id => doc.getElementById(id);
+    const sample = {id: 'B', family: 'NiBiTe', dopants: ['Co'], tags: ['待复现']};
+    const rows = [sample, {id: 'A', family: '', dopants: null, tags: []}];
+    const writes = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.body) writes.push(JSON.parse(options.body));
+        return {ok: true, headers: {get: () => '"v1"'}, json: async () => url.includes('?') ? rows : sample};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    assert.equal(doc.querySelectorAll('.family-mark').length, 1);
+    assert.equal(doc.querySelectorAll('.dopant-mark').length, 1);
+    await w.editor.selectSample('B');
+    w.editor.copySample();
+    assert.equal(doc.querySelectorAll('.chip').length, 1);
+    assert.equal(el('family').value, 'NiBiTe');
+    el('tags').value = '复现';
+    el('tags').dispatchEvent(new w.Event('input'));
+    assert.equal(el('classificationMenu').textContent, '待复现');
+    el('classificationMenu').firstChild.click();
+    doc.querySelector('.element-chip button').click();
+    assert.equal(el('dopants').placeholder, '未分类');
+    el('undoped').click();
+    el('sampleId').value = 'C';
+    await w.editor.saveSample();
+    assert.deepEqual(writes[0].dopants, []);
+    assert.deepEqual(writes[0].tags, ['待复现']);
+    assert.deepEqual(sample.dopants, ['Co']);
+    el('byFamily').click();
+    el('classificationMenu').querySelector('[title="NiBiTe"]').click();
+    await w.editor.loadSampleList();
+    assert.equal(doc.querySelectorAll('.sample-item').length, 1);
+});
+
+
+test('export selects current filter initially and keeps checks across filters', async t => {
+    const w = await openEditor(t);
+    const rows = [['Co'], ['Fe'], ['Co', 'Fe'], null].map((dopants, i) => ({
+        id: 'A' + i, family: 'NiBiTe', dopants, tags: [],
+    }));
+    w.fetch = async () => ({ok: true, json: async () => rows});
+    const el = id => w.document.getElementById(id);
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    el('byDopant').click();
+    el('classificationMenu').querySelector('[title="Co"]').click();
+    await w.editor.openExportSelection('pptx');
+    const checked = () => Array.from(el('exportSelectionList').querySelectorAll('input:checked'), c => c.value);
+    assert.deepEqual(checked(), ['A0', 'A2']);
+    el('exportDopant').value = 'Fe';
+    el('exportDopant').dispatchEvent(new w.Event('change'));
+    w.editor.setExportSelectionChecked(true);
+    assert.deepEqual(checked(), ['A0', 'A1', 'A2']);
+    assert.match(el('exportSelectionCount').textContent, /另有 1 个在筛选外/);
+    assert.match(el('exportSelectionConfirmBtn').textContent, /PPTX \(3\)/);
+    w.editor.setExportSelectionChecked(false);
+    assert.deepEqual(checked(), []);
+    assert.equal(el('exportSelectionConfirmBtn').disabled, true);
+});
+
+
+for (const missing of ['family', 'dopant']) {
+    test(`export starts empty when the filtered ${missing} disappears`, async t => {
+        const w = await openEditor(t);
+        const el = id => w.document.getElementById(id);
+        let rows = [
+            {id: 'A', family: 'NiBiTe', dopants: ['Co']},
+            {id: 'B', family: 'FeSe', dopants: ['Co']},
+            {id: 'C', family: 'NiBiTe', dopants: ['Fe']},
+        ];
+        w.fetch = async () => ({ok: true, json: async () => rows});
+        w.editor.bindClassification();
+        await w.editor.loadSampleList();
+        el('byFamily').click();
+        el('classificationMenu').querySelector('[title="NiBiTe"]').click();
+        await w.editor.loadSampleList();
+        el('byDopant').click();
+        el('classificationMenu').querySelector('[title="Co"]').click();
+        await w.editor.loadSampleList();
+        rows = rows.filter(s => missing === 'family' ? s.family !== 'NiBiTe' : s.id !== 'A');
+        // A concurrent list refresh can reset the sidebar while export is still loading.
+        let finish;
+        w.fetch = async url => ({
+            ok: true, json: () => url === '/api/samples' ? new Promise(resolve => { finish = resolve; }) : rows,
+        });
+        const opening = w.editor.openExportSelection(missing === 'family' ? 'csv' : 'pptx');
+        await w.editor.loadSampleList();
+        finish(rows);
+        await opening;
+        assert.equal(el('exportFamily').value, 'NiBiTe');
+        assert.equal(el('exportDopant').value, 'Co');
+        assert.equal(el('exportDopant').selectedOptions[0].textContent, 'Co (0)');
+        assert.equal(el('exportSelectionList').querySelectorAll('input:checked').length, 0);
+        assert.equal(el('exportSelectionConfirmBtn').disabled, true);
+        assert.equal(el('exportSelectionSelectAllBtn').disabled, true);
+        assert.equal(w.document.querySelector('.export-selection-empty').hidden, false);
+
+        el('exportFamily').value = 'FeSe';
+        el('exportFamily').dispatchEvent(new w.Event('change'));
+        assert.equal(el('exportSelectionConfirmBtn').disabled, true);
+        w.editor.setExportSelectionChecked(true);
+        assert.deepEqual([...el('exportSelectionList').querySelectorAll('input:checked')].map(c => c.value), ['B']);
+        assert.equal(el('exportSelectionConfirmBtn').disabled, false);
+    });
+}
+
+test('initial language render works before the first export and with no samples', async t => {
+    const w = await openEditor(t);
+    w.editor.updateI18n();
+    assert.equal(w.document.getElementById('byFamily').textContent, '全部体系');
+    w.fetch = async () => ({ok: true, json: async () => []});
+    await w.editor.openExportSelection('csv');
+    assert.equal(w.document.getElementById('exportSelectionConfirmBtn').disabled, true);
+    assert.equal(w.document.querySelector('.export-selection-empty').hidden, false);
+});
+
+for (const [type, flag, filename] of [
+    ['xrd', 'has_xrd', 'x.png'], ['edx', 'has_edx', 'e.png'], ['otherfiles', 'has_pdf', 'a.pdf'],
+]) test(`family rename then ${type} upload preserves the draft and advances the version`, async t => {
+    const w = await openEditor(t);
+    const sample = {id: 'B', family: 'Old', tags: [], dopants: null, notes: 'saved', updated_at: 't1', [flag]: 0};
+    const el = id => w.document.getElementById(id);
+    const dialog = el('familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    const writes = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.body) writes.push(options);
+        if (url === '/api/families/rename') {
+            sample.family = 'New';
+            sample.updated_at = 't2';
+            return {ok: true, headers: {get: () => '"New"'}, json: async () => ({changed: 1, updated_at: 't2'})};
+        }
+        if (url.endsWith('/' + type)) sample[flag] = 1;
+        return {ok: true, headers: {get: () => sample[flag] ? '"uploaded"' : '"Old"'},
+            json: async () => url.includes('?') ? [sample] : {...sample}};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    await w.editor.selectSample('B');
+    w.editor.notes.value = 'draft';
+    el('family').value = '  Old  ';
+    el('manageFamilies').click();
+    dialog.querySelector('.family-action button').click();
+    dialog.querySelector('input').value = 'New';
+    dialog.querySelector('footer button:last-child').click();
+    assert.equal(writes.length, 0);
+    dialog.querySelector('footer button:last-child').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(el('family').value, 'New');
+    assert.equal(w.editor.notes.value, 'draft');
+    await w.editor.uploadFiles([new w.File(['data'], filename)], type);
+    await w.editor.saveSample();
+    assert.equal(writes[0].headers['If-Match'], '"Old"');
+    assert.equal(writes[2].headers['If-Match'], '"uploaded"');
+    assert.equal(JSON.parse(writes[2].body)[flag], 1);
+    assert.equal(JSON.parse(writes[2].body).notes, 'draft');
+    assert.equal(JSON.parse(writes[2].body).family, 'New');
+});
+
+
+test('a count conflict rebuilds the confirmation, then returns to management if the source disappears', async t => {
+    const w = await openEditor(t);
+    const dialog = w.document.getElementById('familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    const requests = [];
+    let rows = [{id: '1', family: 'A'}];
+    w.fetch = async (url, options) => {
+        if (url !== '/api/families/rename') return {ok: true, json: async () => rows};
+        requests.push(JSON.parse(options.body));
+        rows = requests.length === 1 ? [...rows, {id: '2', family: 'A'}, {id: '3', family: 'B'}] :
+            [{id: '3', family: 'B'}];
+        return {ok: false, status: 409, json: async () => ({error: 'changed'})};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    w.document.getElementById('manageFamilies').click();
+    dialog.querySelector('.family-action button').click();
+    dialog.querySelector('input').value = 'B';
+    const next = () => dialog.querySelector('footer button:last-child').click();
+    next();
+    next();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.deepEqual([...dialog.querySelectorAll('.family-merge small')].map(e => e.textContent),
+        ['2 个样品', '1 个样品', '3 个样品']);
+    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+    next();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests[1].merge, true);
+    assert.equal(requests[1].source_count, 2);
+    assert.equal(requests[1].target_count, 1);
+    assert.equal(dialog.querySelector('.family-action strong').textContent, 'B');
+    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+});
+
+test('plus adds typed text, falls back to suggestions on empty and keeps invalid input', async t => {
+    const w = await openEditor(t);
+    w.fetch = async () => ({ok: true, json: async () => [{id: '1', tags: ['旧标签']}]});
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    const input = w.document.getElementById('tags');
+    const plus = input.parentNode.querySelector('.add-chip');
+    plus.click();
+    assert.equal(w.document.getElementById('classificationMenu').textContent, '旧标签');
+    for (const value of ['新标签', '另一个']) {
+        input.value = value;
+        plus.click();
+        assert.equal(input.value, '');
+    }
+    assert.equal(w.document.querySelectorAll('.chip').length, 2);
+    const dopants = w.document.getElementById('dopants');
+    dopants.value = 'Xx';
+    dopants.parentNode.querySelector('.add-chip').click();
+    assert.equal(dopants.value, 'Xx');
+});
+
+test('filter triggers toggle and keep stable family and element ordering', async t => {
+    const w = await openEditor(t);
+    const rows = [{id: '1', family: 'A', dopants: ['Fe']}, {id: '2', dopants: ['Co', 'Mn']},
+        {id: '3', dopants: ['Co']}];
+    w.fetch = async () => ({ok: true, json: async () => rows});
+    w.editor.bindClassification();
+    const menu = w.document.getElementById('classificationMenu');
+    for (let pass = 0; pass < 2; pass++) {
+        await w.editor.loadSampleList();
+        for (const id of ['byFamily', 'byDopant']) {
+            const label = w.document.querySelector('#' + id + ' span');
+            const click = () => {
+                label.dispatchEvent(new w.Event('pointerdown', {bubbles: true}));
+                label.click();
+            };
+            click();
+            assert.equal(menu.hidden, false);
+            const options = [...menu.querySelectorAll('button')].map(b => b.title);
+            click();
+            assert.equal(menu.hidden, true);
+            assert.deepEqual(options, id === 'byFamily' ? ['全部体系', 'A', '未分类'] :
+                ['全部掺杂', 'Co', 'Fe', 'Mn', '多元素掺杂']);
+        }
+        rows.reverse();
+    }
 });

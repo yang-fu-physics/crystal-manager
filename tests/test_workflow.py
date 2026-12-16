@@ -33,7 +33,11 @@ def test_stale_edit_after_ai_confirmation_cannot_overwrite_or_rename(client, ins
     ('xrd', 'file.png', 'has_xrd'), ('edx', 'file.png', 'has_edx'), ('otherfiles', 'report.PDF', 'has_pdf'),
 ])
 def test_attachment_changes_only_its_flag(client, route, filename, flag):
-    models.create_sample({'id': 'A', 'notes': 'saved'})
+    models.create_sample({'id': 'A', 'notes': 'saved', 'family': 'Old'})
+    original = client.get('/api/samples/A')
+    rename = client.post('/api/families/rename', headers={'If-Match': original.headers['X-Sample-Version']},
+                         json=dict(source='Old', target='New', source_count=1, target_count=0, sample_id='A'))
+    assert rename.status_code == 200
     image = BytesIO()
     Image.new('RGB', (10, 10)).save(image, format='PNG')
     image.seek(0)
@@ -41,6 +45,13 @@ def test_attachment_changes_only_its_flag(client, route, filename, flag):
     record = models.get_sample('A')
     assert record[flag] == 1
     assert record['notes'] == 'saved'
+    assert record['updated_at'] == rename.get_json()['updated_at']
+    version = client.get('/api/samples/A').headers['X-Sample-Version']
+    assert version != rename.headers['X-Sample-Version']
+    saved = client.put('/api/samples/A', headers={'If-Match': version}, json={'notes': 'draft', flag: 1})
+    assert saved.status_code == 200
+    assert saved.get_json()['family'] == 'New'
+    assert saved.get_json()[flag] == 1
 
 
 def test_legacy_shared_directory_survives_rename_and_deletion(client):

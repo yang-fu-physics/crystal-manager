@@ -85,6 +85,7 @@ const chatCopy = {
     },
 };
 const chatFields = {
+    family: ['材料体系', 'Family'], dopants: ['掺杂元素', 'Dopants'], tags: ['自定义标签', 'Tags'],
     target_product: ['目标产物', 'Target product'], status: ['状态', 'Status'],
     growth_method: ['生长方法', 'Growth method'], actual_product: ['实际产物', 'Actual product'],
     growth_process: ['生长流程（中文）', 'Growth procedure (Chinese)'], growth_process_en: ['生长流程（英文）', 'Growth procedure (English)'],
@@ -273,6 +274,11 @@ function appendChatMessage(role, text, error = false, images = [], follow = true
     return body;
 }
 function chatValue(field, value) {
+    if (field === 'dopants') {
+        if (value === null) return classificationText('unclassified');
+        return value.join(' + ') || classificationText('undoped');
+    }
+    if (field === 'tags' && value) return value.join(', ') || '—';
     if (value === null || value === '') return '—';
     if (field === 'status') return chatText('statuses')[value];
     if (field.startsWith('has_')) return chatText(value ? 'yes' : 'no');
@@ -435,7 +441,7 @@ function chatProposalCard(message) {
                 body: JSON.stringify({token: proposal.token}),
             });
             updateChatProposal(message, 'saved', data);
-            await loadSampleList(searchInput.value);
+            await loadSampleList(searchInput.value, true);
         } catch (error) {
             outcome.textContent = chatText('uncertain') + '\n' + error.message;
         } finally { setChatBusy(false); }
@@ -473,7 +479,7 @@ function chatProposalCard(message) {
                 updateChatContext();
             }
             updateChatProposal(message, 'undone', data);
-            await loadSampleList(searchInput.value);
+            await loadSampleList(searchInput.value, true);
         } catch (error) {
             outcome.textContent = chatText('undoUncertain') + '\n' + error.message;
         } finally { setChatBusy(false); }

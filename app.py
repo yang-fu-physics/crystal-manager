@@ -199,12 +199,42 @@ def index():
 def list_samples():
     query = request.args.get('q', '').strip()
     sort_mode = request.args.get('sort', 'date').strip()
-    samples = models.get_all_samples(query if query else None, sort_mode=sort_mode)
+    samples = models.get_all_samples(query or None, sort_mode=sort_mode,
+                                     family=request.args.get('family', '').strip(),
+                                     dopant=request.args.get('dopant', '').strip(),
+                                     tag=request.args.get('tag', '').strip())
     
     # 添加禁用缓存的 Header，防止浏览器缓存旧数据
     response = jsonify(samples)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
+
+@app.post('/api/families/rename')
+def rename_family():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise BadRequest('请提供体系名称')
+    source = models.family_name(data.get('source'))
+    target = models.family_name(data.get('target'))
+    if not source or not target or source == target:
+        raise BadRequest('原体系和新体系不能为空或相同')
+    with models.transaction() as conn:
+        counts = dict(conn.execute('SELECT family, count(*) FROM samples WHERE family IN (?, ?) GROUP BY family',
+                                   (source, target)))
+        if source not in counts or (target in counts and data.get('merge') is not True):
+            raise Conflict('体系已变化，请刷新并确认是否合并')
+        if counts[source] != data.get('source_count') or counts.get(target, 0) != data.get('target_count'):
+            raise Conflict('样品数量已变化，请刷新后重新确认')
+        # Only advance the initiating editor's version if its draft was current.
+        active = data.get('sample_id')
+        sample = models.get_sample(active, conn=conn) if isinstance(active, str) and request.if_match else None
+        updated_at = config.get_local_now().isoformat()
+        conn.execute('UPDATE samples SET family=?, updated_at=? WHERE family=?', (target, updated_at, source))
+        response = jsonify(changed=counts[source], updated_at=updated_at)
+        if sample and sample['family'] == source and request.if_match.contains_weak(ai_chat.fingerprint(sample)):
+            _set_sample_version(response, models.get_sample(active, conn=conn))
+    return response
+
 
 @app.route('/api/samples/sync_todo', methods=['POST'])
 def sync_todo():
@@ -244,6 +274,7 @@ def create_sample():
     if not data or not data.get('id'):
         return jsonify({'error': '样品编号不能为空'}), 400
 
+    models.normalize_classification(data)
     for field in ('growth_method', 'actual_product'):
         if field in data and (not isinstance(data[field], str) or len(data[field]) > 20000):
             raise BadRequest(f'{field} 必须是长度不超过 20000 的文本')
@@ -313,6 +344,7 @@ def update_sample(sample_id):
     if not data:
         return jsonify({'error': '无效数据'}), 400
 
+    models.normalize_classification(data)
     for field in ('growth_method', 'actual_product'):
         if field in data and (not isinstance(data[field], str) or len(data[field]) > 20000):
             raise BadRequest(f'{field} 必须是长度不超过 20000 的文本')
@@ -1084,6 +1116,16 @@ def _format_export_growth_process(sample, lang):
     return '\n'.join(parts)
 
 
+def _classification_fields(sample, lang):
+    dopants = sample['dopants']
+    doping = '' if dopants is None else ', '.join(dopants) or ('Undoped' if lang == 'en' else '未掺杂')
+    return {
+        'Family' if lang == 'en' else '材料体系': sample['family'],
+        'Dopants' if lang == 'en' else '掺杂元素': doping,
+        'Tags' if lang == 'en' else '自定义标签': ', '.join(sample['tags']),
+    }
+
+
 def _get_requested_export_samples(lang):
     """返回总导出样品，使用当前样品列表顺序的倒序。"""
     # get_all_samples() 是当前默认样品列表顺序；导出只做列表反转，不重新按时间字段排序。
@@ -1123,9 +1165,10 @@ def export_samples():
 
     # 写入表头
     if lang == 'en':
-        writer.writerow(['Sample ID', 'Target Sample', 'Status', 'Result Text', 'Growth Process', 'Growth Method', 'Actual Product'])
+        writer.writerow(['Sample ID', 'Target Sample', 'Status', 'Result Text', 'Growth Process', 'Growth Method', 'Actual Product',
+                         'Family', 'Dopants', 'Tags'])
     else:
-        writer.writerow(['编号', '目标样品', '是否成功', '结果中的文字', '生长流程', '生长方法', '实际产物'])
+        writer.writerow(['编号', '目标样品', '是否成功', '结果中的文字', '生长流程', '生长方法', '实际产物', '材料体系', '掺杂元素', '自定义标签'])
 
     # 写入数据
     for sample in samples:
@@ -1138,6 +1181,7 @@ def export_samples():
             _format_export_growth_process(sample, lang),
             sample['growth_method'],
             sample['actual_product'],
+            *_classification_fields(sample, lang).values(),
         ])
 
     # 生成响应
@@ -1159,7 +1203,7 @@ def export_samples_pptx():
         from pptx import Presentation
         from pptx.dml.color import RGBColor
         from pptx.enum.shapes import MSO_SHAPE
-        from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+        from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
         from pptx.oxml.ns import qn
         from pptx.util import Inches, Pt
     except ImportError:
@@ -1309,7 +1353,12 @@ def export_samples_pptx():
         growth_process = _format_export_growth_process(sample, lang)
 
         # Title is deliberately the first shape so its color is easy to inspect and edit.
-        add_textbox(slide, 0.7, 0.35, 11.9, 0.62, title, 25, title_color, True)
+        subtitle = '   ·   '.join(f'{key}  {value}' for key, value in _classification_fields(sample, lang).items()
+                                  if value)
+        add_textbox(slide, 0.7, 0.17 if subtitle else 0.35, 11.9, 0.62, title, 25, title_color, True)
+        if subtitle:
+            box = add_textbox(slide, 0.7, 0.79, 11.9, 0.42, subtitle, 13, RGBColor(75, 85, 99))
+            box.text_frame.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
         add_text_region(slide, 1.25, result_title, result_text, 1.95)
         # Reserve a stable three-line area for the growth process.
         add_text_region(slide, 4.0, growth_title, growth_process, 1.25)
@@ -1368,6 +1417,8 @@ def export_sample_word(sample_id):
     add_row('目标产物' if lang == 'zh' else 'Target Product', sample.get('target_product', ''))
     add_row('生长方法' if lang == 'zh' else 'Growth Method', sample['growth_method'])
     add_row('实际产物' if lang == 'zh' else 'Actual Product', sample['actual_product'])
+    for label, value in _classification_fields(sample, lang).items():
+        add_row(label, value)
     
     status_map_zh = {0: '失败', 1: '成功'}
     status_map_en = {0: 'Fail', 1: 'Success'}

@@ -50,6 +50,13 @@
                     <input type="text" id="searchInput" placeholder="搜索样品编号、产物、备注..." autocomplete="off" data-i18n-placeholder="sidebar.searchPlaceholder">
                     <button class="clear-btn" id="clearSearchBtn" title="清除搜索" data-i18n-title="sidebar.clearSearch">&times;</button>
                 </div>
+                <div class="classification-filters">
+                    <button id="byFamily"><span></span></button>
+                    <button id="byDopant"><span></span></button>
+                    <button id="manageFamilies" data-i18n-title="classification.manage" data-i18n-attr="aria-label|classification.manage">
+                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h6m4 0h6M4 12h1m4 0h11M4 18h10m4 0h2"/><circle cx="12" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>
+                    </button>
+                </div>
                 <div style="display: flex; gap: 8px; width: 100%;">
                     <button class="btn-primary btn-new" id="newSampleBtn" style="flex: 1;">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -147,6 +154,8 @@
                             <label for="actualProduct" data-i18n="form.fields.actualProduct">实际产物</label>
                             <input type="text" id="actualProduct" maxlength="20000" placeholder="填写实际得到的产物" data-i18n-placeholder="form.placeholders.actualProduct">
                         </div>
+                    </div>
+                    <div class="form-grid sample-choices">
                         <div class="form-group">
                             <label data-i18n="form.fields.status">状态</label>
                             <div class="toggle-group">
@@ -171,6 +180,30 @@
                             <label data-i18n="form.fields.documents">文件</label>
                             <div class="toggle-group">
                                 <button class="toggle-btn" id="togglePDF"><span data-i18n="form.documents.pdf">PDF</span></button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-grid classification-fields">
+                        <div class="form-group">
+                            <label for="family" data-i18n="classification.family">材料体系</label>
+                            <input id="family" type="text" list="familyOptions" autocomplete="off" data-i18n-placeholder="classification.enterFamily">
+                            <datalist id="familyOptions"></datalist>
+                        </div>
+                        <div class="form-group">
+                            <label for="dopants" data-i18n="classification.dopants">掺杂元素</label>
+                            <div class="chip-box">
+                                <button id="undoped" aria-pressed="false" data-i18n="classification.undoped">未掺杂</button>
+                                <div class="chips"></div>
+                                <input id="dopants" autocomplete="off" spellcheck="false">
+                                <button class="add-chip" data-i18n-attr="aria-label|classification.addElement">＋</button>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="tags" data-i18n="classification.tags">自定义标签</label>
+                            <div class="chip-box">
+                                <div class="chips"></div>
+                                <input id="tags" autocomplete="off">
+                                <button class="add-chip" data-i18n-attr="aria-label|classification.addTag">＋</button>
                             </div>
                         </div>
                     </div>
@@ -488,6 +521,10 @@
                 <h2 id="exportSelectionTitle" data-i18n="exportSelection.title">选择要导出的样品</h2>
                 <button type="button" class="export-selection-close" id="exportSelectionCloseBtn" aria-label="关闭" data-i18n-title="exportSelection.close" data-i18n-attr="aria-label|exportSelection.close">&times;</button>
             </div>
+            <div class="export-filters">
+                <select id="exportFamily" data-i18n-attr="aria-label|classification.family"></select>
+                <select id="exportDopant" data-i18n-attr="aria-label|classification.dopants"></select>
+            </div>
             <div class="export-selection-toolbar">
                 <button type="button" class="btn-outline btn-sm" id="exportSelectionSelectAllBtn" data-i18n="exportSelection.selectAll">全选</button>
                 <button type="button" class="btn-outline btn-sm" id="exportSelectionClearAllBtn" data-i18n="exportSelection.clearAll">取消全选</button>
@@ -512,6 +549,12 @@
     <!-- Toast 通知 -->
     <div class="toast-container" id="toastContainer"></div>
 
+    <div id="classificationMenu" hidden></div>
+    <dialog id="familyDialog" aria-labelledby="familyDialogTitle">
+        <h3><span id="familyDialogTitle"></span><button data-i18n-attr="aria-label|exportSelection.close">×</button></h3>
+        <div id="familyDialogBody"></div>
+        <p role="alert"></p>
+    </dialog>
     <script src="/static/js/app.js"></script>
     <script src="/static/js/vendor/markdown-it.umd.min.js"></script>
     <script src="/static/js/vendor/markdown-it-dollarmath.umd.min.js"></script>

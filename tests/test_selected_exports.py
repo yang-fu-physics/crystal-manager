@@ -56,7 +56,7 @@ def test_post_csv_exports_only_selected_samples_in_reverse_current_order(client)
     rows = _csv_rows(response)
     assert [row[0] for row in rows[1:]] == list(reversed(selected_ids))
     assert len(rows) == 3
-    assert all(row[5:] == [f"Method-{row[0]}", f"Actual-{row[0]}"] for row in rows[1:])
+    assert all(row[5:7] == [f"Method-{row[0]}", f"Actual-{row[0]}"] for row in rows[1:])
 
 
 def test_post_pptx_exports_only_selected_samples_in_reverse_current_order(client):
@@ -116,7 +116,7 @@ def test_selected_exports_keep_language_specific_fields(client):
     assert "English growth only" in en_row[4]
     assert "Chinese only" not in en_row
     assert "Chinese growth only" not in en_row
-    assert zh_row[5:] == en_row[5:] == ["Method-sample-language", "Actual-sample-language"]
+    assert zh_row[5:7] == en_row[5:7] == ["Method-sample-language", "Actual-sample-language"]
 
 
 def test_get_exports_reverse_current_order_for_all_samples(client):
