@@ -1,4 +1,7 @@
 translations.zh.journal = {
+    card: {saved: '研究记录已保存，30 分钟内可撤销。', undone: '已撤销，历史版本已保留。',
+        uncertain: '请重新打开研究记录核对保存状态。', undoUncertain: '请重新打开研究记录核对撤销状态。'},
+    create: '新建研究记录', replace: '局部替换', append: '追加研究记录', rewrite: '替换全文', undo: '确认撤销「{0}」的研究记录修改？',
     title: '体系研究记录', back: '← 返回研究记录', open: '查看记录', empty: '还没有研究记录，点击编辑开始记录。',
     history: '版本历史', manual: '手动', ai: 'AI', merge: '合并', restore: '恢复', restored: '恢复自', merged: '合并自',
     full: '全文预览', compare: '与当前对比', current: '当前', restoreBtn: '恢复此版本', same: '正文相同',
@@ -14,6 +17,10 @@ translations.zh.journal = {
     tooLong: '研究记录最多 100,000 字符', version: '版本', modified: '草稿未保存'
 };
 translations.en.journal = {
+    card: {saved: 'Journal saved. Undo is available for 30 minutes.', undone: 'Save undone. Version history preserved.',
+        uncertain: 'Reopen the journal to verify the save.', undoUncertain: 'Reopen the journal to verify the undo.'},
+    create: 'Create journal', replace: 'Replace excerpt', append: 'Append to journal', rewrite: 'Replace journal',
+    undo: 'Undo this journal edit for “{0}”?',
     title: 'Family journal', back: '← Back to journal', open: 'View journal', empty: 'No entries yet. Choose Edit to start writing.',
     history: 'Version history', manual: 'Manual', ai: 'AI', merge: 'Merge', restore: 'Restore', restored: 'Restored from', merged: 'Merged from',
     full: 'Preview', compare: 'Compare with current', current: 'Current', restoreBtn: 'Restore version', same: 'Identical text',
@@ -448,6 +455,18 @@ const journal = (() => {
     return {filters, management, sampleLink, families, renamed, allowManagement, canLeave, leaveForSample,
         language() { if (doc) render(); },
         resetSample() { sampleDirty = false; },
+        allowAI(name) {
+            if (doc?.family !== name || draft === null) return true;
+            showToast(j('finish'), 'warning');
+            return false;
+        },
+        updated(note) {
+            if (doc?.family !== note.family || draft !== null) return;
+            const top = panel.scrollTop;
+            doc = note;
+            render();
+            panel.scrollTop = top;
+        },
         get family() { return doc?.family; }
     };
 })();

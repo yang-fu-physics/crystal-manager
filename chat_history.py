@@ -117,7 +117,7 @@ def model_messages(conversation, content):
         if message['proposal'] is not None:
             proposal = message['proposal']
             text += '\nOperation card state: ' + message['state'] + '\n' + json.dumps({
-                'operation': proposal['operation'], 'sample_id': proposal['sample_id'], 'diff': proposal['diff'],
+                k: proposal[k] for k in ('kind', 'operation', 'family', 'sample_id', 'diff') if k in proposal
             }, ensure_ascii=False)
         if len(text) > 12000:
             text = text[:11980] + '\n[truncated]'

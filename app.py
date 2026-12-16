@@ -433,7 +433,7 @@ def sample_chat():
     else:
         data = request.get_json(silent=True)
     if (not isinstance(data, dict)
-            or set(data) - {'conversation_id', 'revision', 'message', 'sample_id', 'lang'}
+            or set(data) - {'conversation_id', 'revision', 'message', 'sample_id', 'selected_family', 'lang'}
             or not isinstance(data.get('message'), str) or not data['message'].strip()
             or len(data['message']) > 12000 or not isinstance(data.get('conversation_id'), str)
             or type(data.get('revision')) is not int):
@@ -520,6 +520,13 @@ def confirm_sample_chat():
     with models.transaction() as conn:
         chat_history.transition(message, 'pending', 'confirming', conn=conn)
         proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
+        if proposal.get('kind') == 'family_note':
+            note = family_notes.save(conn, current, proposal['content'], 'ai', proposal['operation'])
+            undo = ai_chat.signer('crystal-chat-undo').dumps(dict(
+                id=uuid.uuid4().hex, kind='family_note', conversation_id=conversation_id,
+                family=note['family'], version=note['version'], before=current['id']))
+            revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
+            return jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision)
         values = {'id': proposal['sample_id'], **proposal['changes']}
         creating = proposal['operation'] == 'create'
         if creating:
@@ -550,6 +557,12 @@ def undo_sample_chat():
             chat_history.transition(message, 'saved', 'undoing', conn=conn)
             receipt, current = ai_chat.confirmed_undo(data.get('token'), conversation_id, conn=conn)
             before = receipt['before']
+            if receipt.get('kind') == 'family_note':
+                prior = family_notes.version(conn, receipt['family'], before) if before is not None else None
+                note = family_notes.save(conn, current, prior['content'] if prior else '', 'restore',
+                                         prior['created_at'] if prior else '')
+                revision = chat_history.transition(message, 'undoing', 'undone', conn=conn)
+                return jsonify(note=note, conversation_id=conversation_id, conversation_version=revision)
             sample_id = receipt['sample_id']
             if before is None:
                 models.delete_sample(sample_id, expected_sample=current, conn=conn)
