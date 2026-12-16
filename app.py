@@ -24,6 +24,7 @@ from docx.shared import Inches, Pt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 import models
+import family_notes
 import ai_chat
 import chat_history
 import todo_integration
@@ -34,6 +35,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from molmass_data import elenmentsmasstable
 
 app = Flask(__name__)
+app.register_blueprint(family_notes.api)
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max upload
 app.secret_key = config.SECRET_KEY
 SAMPLE_ATTACHMENT_COLLECTIONS = ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files')
@@ -219,18 +221,13 @@ def rename_family():
     if not source or not target or source == target:
         raise BadRequest('原体系和新体系不能为空或相同')
     with models.transaction() as conn:
-        counts = dict(conn.execute('SELECT family, count(*) FROM samples WHERE family IN (?, ?) GROUP BY family',
-                                   (source, target)))
-        if source not in counts or (target in counts and data.get('merge') is not True):
-            raise Conflict('体系已变化，请刷新并确认是否合并')
-        if counts[source] != data.get('source_count') or counts.get(target, 0) != data.get('target_count'):
-            raise Conflict('样品数量已变化，请刷新后重新确认')
+        changed = family_notes.rename(conn, source, target, data)
         # Only advance the initiating editor's version if its draft was current.
         active = data.get('sample_id')
         sample = models.get_sample(active, conn=conn) if isinstance(active, str) and request.if_match else None
         updated_at = config.get_local_now().isoformat()
         conn.execute('UPDATE samples SET family=?, updated_at=? WHERE family=?', (target, updated_at, source))
-        response = jsonify(changed=counts[source], updated_at=updated_at)
+        response = jsonify(changed=changed, updated_at=updated_at)
         if sample and sample['family'] == source and request.if_match.contains_weak(ai_chat.fingerprint(sample)):
             _set_sample_version(response, models.get_sample(active, conn=conn))
     return response
