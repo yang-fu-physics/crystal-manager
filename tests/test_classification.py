@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 
 import models
@@ -46,7 +48,7 @@ def test_rename_requires_current_counts_and_explicit_merge(client, monkeypatch):
     assert client.post(route, json=payload).status_code == 409
     assert client.post(route, json=dict(payload, merge=True, source_count=2)).status_code == 409
     assert models.get_sample('A')['family'] == 'old'
-    later = test_config.get_local_now().replace(year=2026)
+    later = test_config.get_local_now() + timedelta(minutes=1)
     monkeypatch.setattr(test_config, 'get_local_now', lambda: later)
     result = client.post(route, headers=headers, json=dict(payload, merge=True))
     assert result.get_json() == {'changed': 1, 'updated_at': later.isoformat()}
