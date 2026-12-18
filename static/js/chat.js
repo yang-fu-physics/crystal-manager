@@ -176,6 +176,7 @@ function setChatBusy(busy, status = '') {
     chatStatus.textContent = status;
     document.getElementById('aiChatForm').setAttribute('aria-busy', String(busy));
     if (busy && chatSmallScreen.matches) document.getElementById('aiChatClose').focus({preventScroll: true});
+    if (!busy) openReviewLink();
 }
 function showChatWelcome() {
     chatMessages.replaceChildren();
@@ -272,7 +273,7 @@ function chatValue(field, value) {
 async function chatRequest(url, options) {
     const response = await fetch(url, options);
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error);
+    if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
     return data;
 }
 async function readChatReply(options, onEvent) {
@@ -551,10 +552,37 @@ async function sendChatMessage(event) {
         chatInput.focus({preventScroll: true});
     }
 }
-async function initializeChat() {
+function openReviewLink() {
+    const review = /^#review=([a-f0-9]{32})$/.exec(location.hash);
+    if (!review || chatBusy) return;
+    // Consume this link before loading so a newer link can wait for the current request.
+    history.replaceState(history.state, '', location.pathname + location.search);
+    initializeChat(review[1]);
+    return true;
+}
+async function initializeChat(reviewId) {
     setChatBusy(true, chatText('loading'));
     try {
-        await loadAvailableChatConversation(localStorage.getItem('crystal-chat-conversation'));
+        if (!reviewId) {
+            await loadAvailableChatConversation(localStorage.getItem('crystal-chat-conversation'));
+            return;
+        }
+        setChatOpen(true);
+        const previousId = chatConversation?.id;
+        await loadChatConversations();
+        try {
+            await loadChatConversation(reviewId);
+        } catch (error) {
+            if (error.status !== 404) throw error;
+            await loadAvailableChatConversation(previousId || localStorage.getItem('crystal-chat-conversation'));
+            appendChatMessage('assistant', error.message, true);
+            return;
+        }
+        if (reviewId !== previousId) {
+            chatInput.value = '';
+            clearPendingChatImages();
+        }
+        chatMessages.scrollTop = 0;
     } catch (error) {
         appendChatMessage('assistant', error.message, true);
     } finally { setChatBusy(false); }
@@ -674,4 +702,5 @@ if (!chatSmallScreen.matches) {
     document.body.classList.add('ai-chat-open');
     chatLauncher.setAttribute('aria-expanded', 'true');
 }
-initializeChat();
+window.addEventListener('hashchange', openReviewLink);
+if (!openReviewLink()) initializeChat();

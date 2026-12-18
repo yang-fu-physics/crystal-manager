@@ -177,6 +177,23 @@ def positive_number(value, maximum):
     return type(value) in (int, float) and math.isfinite(value) and 0 < value <= maximum
 
 
+def prepare_samples(operations, conversation_id, previous=()):
+    if (not isinstance(operations, list) or not operations
+            or len(previous) + len(operations) > MAX_BATCH_SIZE):
+        raise BadRequest('每次请为 1 到 10 个样品生成方案')
+    prepared = []
+    ids = {proposal['sample_id'] for proposal in previous}
+    for operation in operations:
+        if not isinstance(operation, dict) or set(operation) != {'operation', 'sample_id', 'changes'}:
+            raise BadRequest('方案参数无效')
+        proposal = prepare_change(**operation, conversation_id=conversation_id)
+        if proposal['sample_id'] in ids:
+            raise BadRequest('同一批方案的样品编号不能重复')
+        ids.add(proposal['sample_id'])
+        prepared.append(proposal)
+    return prepared
+
+
 def prepare_change(operation, sample_id, changes, conversation_id):
     if operation not in ('create', 'update') or not isinstance(sample_id, str) or not sample_id.strip():
         raise BadRequest('请明确操作类型和样品编号')
@@ -599,19 +616,7 @@ def chat_events(data, conversation_id, *, streaming=True):
                             operations = arguments['operations']
                         else:
                             raise BadRequest('方案参数无效')
-                        if (not isinstance(operations, list) or not operations
-                                or len(proposals) + len(operations) > MAX_BATCH_SIZE):
-                            raise BadRequest('每次请为 1 到 10 个样品生成方案')
-                        prepared = []
-                        ids = {proposal['sample_id'] for proposal in proposals}
-                        for operation in operations:
-                            if not isinstance(operation, dict) or set(operation) != {'operation', 'sample_id', 'changes'}:
-                                raise BadRequest('方案参数无效')
-                            proposal = prepare_change(**operation, conversation_id=conversation_id)
-                            if proposal['sample_id'] in ids:
-                                raise BadRequest('同一批方案的样品编号不能重复')
-                            ids.add(proposal['sample_id'])
-                            prepared.append(proposal)
+                        prepared = prepare_samples(operations, conversation_id, proposals)
                         proposals.extend(prepared)
                         result = {'prepared_ids': [proposal['sample_id'] for proposal in prepared],
                                   'saved': False}

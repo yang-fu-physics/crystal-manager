@@ -128,11 +128,14 @@ def model_messages(conversation, content):
     return list(reversed(history))
 
 
-def append_turn(conversation, content, result, images=()):
+def append_turn(conversation, content, result, images=(), *, new_conversation=False):
     conn = models.get_db()
     now = config.get_local_now().isoformat()
     try:
         conn.execute('BEGIN IMMEDIATE')
+        if new_conversation:
+            conn.execute('INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (?, ?, ?)',
+                         (conversation['id'], now, now))
         updated = conn.execute(
             "UPDATE chat_conversations SET revision = revision + 1, updated_at = ?, "
             "title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ? AND revision = ?",

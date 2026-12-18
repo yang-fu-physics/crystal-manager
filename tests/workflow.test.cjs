@@ -22,6 +22,58 @@ async function openEditor(t) {
     return w;
 }
 
+test('deleted review links restore a usable chat and same-tab review links load in order', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById('aiChat' + id);
+    const missing = 'a'.repeat(32), previous = 'b'.repeat(32), review = 'c'.repeat(32);
+    const conversations = [review, previous].map(id => ({id, updated_at: '2026-12-01T12:00', messages: []}));
+    w.history.replaceState(null, '', '/?lang=zh#review=' + missing);
+    w.localStorage.setItem('crystal-chat-conversation', previous);
+    let release;
+    w.fetch = async url => {
+        if (url.endsWith('/' + missing)) return {ok: false, status: 404, json: async () => ({error: '会话不存在'})};
+        if (url.endsWith('/' + review)) await new Promise(resolve => { release = resolve; });
+        return {ok: true, json: async () => url.endsWith('/conversations') ? conversations :
+            conversations.find(c => url.endsWith('/' + c.id))};
+    };
+    w.eval("const currentLang = 'zh', journal = {}, isNewSample = false, currentSampleId = null;\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(w.location.hash, '');
+    assert.equal(w.location.search, '?lang=zh');
+    assert.equal(el('Conversations').value, previous);
+    assert.match(el('Messages').textContent, /会话不存在/);
+    for (const id of ['Input', 'Send', 'Delete', 'Attach']) assert.equal(el(id).disabled, false, id);
+
+    async function follow(id) {
+        const changed = new Promise(resolve => w.addEventListener('hashchange', resolve, {once: true}));
+        w.location.hash = '#review=' + id;
+        await changed;
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    el('Input').value = 'draft';
+    await follow(missing);
+    assert.equal(el('Input').value, 'draft');
+    el('Close').click();
+    await follow(review);
+    assert.equal(el('Panel').hidden, false);
+    assert.equal(el('Input').disabled, true);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(el('Conversations').value, review);
+    assert.equal(el('Input').value, '');
+    assert.equal(el('Input').disabled, false);
+    assert.equal(w.location.hash, '');
+    assert.doesNotMatch(el('Messages').textContent, /会话不存在/);
+
+    await follow(review);
+    await follow(previous);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(el('Conversations').value, previous);
+    assert.equal(w.location.hash, '');
+});
+
 test('out-of-order selection, attachment refresh and draft version', async t => {
     const w = await openEditor(t);
     const editor = w.editor;

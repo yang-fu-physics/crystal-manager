@@ -71,15 +71,30 @@ def check_login():
     """所有请求前检查登录状态，白名单除外"""
     authorization = request.headers.get('Authorization', '').split(None, 1)
     if authorization and authorization[0].lower() == 'bearer':
-        read_token = getattr(config, 'READ_ONLY_API_TOKEN', '')
-        if (not isinstance(read_token, str) or not read_token or len(authorization) != 2
-                or not compare_digest(authorization[1].encode('utf-8'), read_token.encode('utf-8'))):
-            return jsonify(error='只读令牌无效或未启用'), 401, {'WWW-Authenticate': 'Bearer'}
+        supplied = authorization[1].encode('utf-8') if len(authorization) == 2 else b''
+
+        def matches(key):
+            value = getattr(config, key, '')
+            return isinstance(value, str) and bool(value.strip()) and compare_digest(supplied, value.encode('utf-8'))
+
+        read_only = matches('READ_ONLY_API_TOKEN')
+        read_write = matches('READ_WRITE_API_TOKEN')
+        if not (read_only or read_write):
+            return jsonify(error='API 令牌无效或未启用'), 401, {'WWW-Authenticate': 'Bearer'}
+
+        # A shared value must never upgrade an existing read-only key.
+        can_submit = read_write and not read_only
+        if can_submit and request.method == 'POST' and request.endpoint == 'external_proposals':
+            return
         if request.method not in ('GET', 'HEAD') or request.endpoint not in (
                 'list_samples', 'get_sample', 'download_sample_attachment', 'families.index', 'families.detail'):
+            if can_submit:
+                return jsonify(error='读写令牌仅允许只读查询、下载样品附件及通过 POST /api/proposals 提交待确认方案'), 403
             return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录'), 403
         g.read_only_token = True
         return
+    if request.endpoint == 'external_proposals':
+        return jsonify(error='请提供独立读写令牌'), 401, {'WWW-Authenticate': 'Bearer'}
     allowed = ['login_page', 'do_login', 'static', 'auth_microsoft', 'auth_callback']
     if request.endpoint in allowed:
         return
@@ -390,6 +405,43 @@ def _sync_todo(result, before):
     if end and (not before or end != before['sintering_end']):
         result['todo_synced'], result['todo_msg'] = todo_integration.create_or_update_todo(
             result['id'], end, models, result['target_product'])
+
+
+@app.post('/api/proposals')
+def external_proposals():
+    """Queue external changes for a signed-in operator. Never return action tokens."""
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise BadRequest('请提供样品或研究记录方案')
+    conversation_id = uuid.uuid4().hex
+    if set(data) == {'operations'}:
+        proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
+        names = [card['sample_id'] for card in proposals]
+    elif set(data) == {'family_note'} and isinstance(data['family_note'], dict):
+        if 'families' not in app.blueprints:
+            raise BadRequest('当前版本尚未启用体系研究记录')
+        import family_notes
+
+        args = dict(data['family_note'])
+        family = models.family_name(args.get('family'))
+        with closing(models.get_db()) as conn:
+            current = family_notes.get(conn, family)
+        if args.pop('version', None) != current['version']:
+            raise Conflict('请先读取该体系最新研究记录并提供 version')
+        proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id)]
+        names = [family]
+    else:
+        raise BadRequest('请提交 operations 数组或单份 family_note')
+    # A separate conversation prevents the request from superseding pending operator cards.
+    title = 'External API · ' + ', '.join(names)
+    chat_history.append_turn(
+        {'id': conversation_id, 'revision': 0}, title,
+        {'reply': '外部 API 提交的方案，请逐项核对后确认。 / External API request. Review each change before saving.',
+         'proposals': proposals}, new_conversation=True)
+    response = jsonify(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
+                       review_url=url_for('index', _anchor='review=' + conversation_id))
+    response.cache_control.no_store = True
+    return response, 202
 
 
 @app.route('/api/chat/conversations', methods=['GET', 'POST'])
