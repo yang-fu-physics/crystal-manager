@@ -50,7 +50,8 @@ def test_token_cannot_access_other_routes_or_methods(app, read_headers, logged_i
         for rule in app.url_map.iter_rules():
             path = re.sub(r'<[^>]+>', '1', rule.rule)
             methods = rule.methods
-            if rule.endpoint in ('list_samples', 'get_sample', 'download_sample_attachment'):
+            if rule.endpoint in ('list_samples', 'get_sample', 'download_sample_attachment',
+                                 'families.index', 'families.detail'):
                 methods = methods - {'GET', 'HEAD'}
             for method in methods:
                 response = reader.open(path, method=method, headers=read_headers, json={})
@@ -221,3 +222,24 @@ def test_password_login_keeps_existing_permissions(app, read_headers):
         assert operator.post('/api/samples', json={'id': 'LOGIN-SAMPLE'}).status_code == 201
         assert operator.put('/api/samples/LOGIN-SAMPLE', json={'id': 'LOGIN-SAMPLE', 'notes': 'edited'}).status_code == 200
         assert operator.delete('/api/samples/LOGIN-SAMPLE').status_code == 200
+
+
+def test_token_reads_current_journal_only(client, app, read_headers):
+    models.create_sample({'id': 'A', 'family': '中文/A'})
+    path = '/api/family-note?name=中文/A'
+    for content in ('previous', '## Latest'):
+        version = client.get(path).headers['ETag']
+        assert client.put(path, json={'content': content}, headers={'If-Match': version}).status_code == 200
+    with app.test_client() as reader:
+        index = reader.get('/api/families', headers=read_headers)
+        assert index.json[0]['name'] == '中文/A' and index.json[0]['count'] == 1
+        url = '/api/families/中文/A'
+        result = reader.get(url, headers=read_headers)
+        assert result.json['content'] == '## Latest'
+        assert result.json['version'] == index.json[0]['version']
+        assert 'no-store' in result.headers['Cache-Control']
+        assert 'Set-Cookie' not in result.headers
+        assert reader.head(url, headers=read_headers).status_code == 200
+        assert reader.get('/api/family-note/history?name=中文/A', headers=read_headers).status_code == 403
+        assert reader.get('/api/families/missing', headers=read_headers).status_code == 404
+        assert reader.post('/api/families/rename', headers=read_headers, json={}).status_code == 403

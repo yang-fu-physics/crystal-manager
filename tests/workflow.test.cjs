@@ -13,8 +13,12 @@ async function openEditor(t) {
     await new Promise(resolve => w.addEventListener('load', resolve));
     w.updateChatContext = () => {};
     w.updateChatLanguage = () => {};
-    w.eval(fs.readFileSync('static/js/app.js', 'utf8') +
-        '\nwindow.editor = {updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
+    w.matchMedia = () => ({matches: false, addEventListener() {}});
+    for (const file of ['markdown-it.umd.min', 'markdown-it-dollarmath.umd.min', 'katex.min']) {
+        w.eval(fs.readFileSync('static/js/vendor/' + file + '.js', 'utf8'));
+    }
+    w.eval(['app', 'markdown', 'journal'].map(file => fs.readFileSync('static/js/' + file + '.js', 'utf8')).join('\n') +
+        '\nwindow.editor = {journal, manageFamilies, bindEvents, updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
     return w;
 }
 
@@ -257,6 +261,7 @@ for (const [type, flag, filename] of [
     const writes = [];
     w.fetch = async (url, options = {}) => {
         if (options.body) writes.push(options);
+        if (url === '/api/families') return {ok: true, json: async () => [{name: sample.family, count: 1}]};
         if (url === '/api/families/rename') {
             sample.family = 'New';
             sample.updated_at = 't2';
@@ -272,6 +277,7 @@ for (const [type, flag, filename] of [
     w.editor.notes.value = 'draft';
     el('family').value = '  Old  ';
     el('manageFamilies').click();
+    await new Promise(resolve => setImmediate(resolve));
     dialog.querySelector('.family-action button').click();
     dialog.querySelector('input').value = 'New';
     dialog.querySelector('footer button:last-child').click();
@@ -297,6 +303,11 @@ test('a count conflict rebuilds the confirmation, then returns to management if 
     const requests = [];
     let rows = [{id: '1', family: 'A'}];
     w.fetch = async (url, options) => {
+        if (url === '/api/families') {
+            const names = rows.map(r => r.family);
+            return {ok: true, json: async () => [...new Set(names)].map(name =>
+                ({name, count: names.filter(k => k === name).length}))};
+        }
         if (url !== '/api/families/rename') return {ok: true, json: async () => rows};
         requests.push(JSON.parse(options.body));
         rows = requests.length === 1 ? [...rows, {id: '2', family: 'A'}, {id: '3', family: 'B'}] :
@@ -306,6 +317,7 @@ test('a count conflict rebuilds the confirmation, then returns to management if 
     w.editor.bindClassification();
     await w.editor.loadSampleList();
     w.document.getElementById('manageFamilies').click();
+    await new Promise(resolve => setImmediate(resolve));
     dialog.querySelector('.family-action button').click();
     dialog.querySelector('input').value = 'B';
     const next = () => dialog.querySelector('footer button:last-child').click();
@@ -315,14 +327,14 @@ test('a count conflict rebuilds the confirmation, then returns to management if 
     assert.equal(requests.length, 1);
     assert.deepEqual([...dialog.querySelectorAll('.family-merge small')].map(e => e.textContent),
         ['2 个样品', '1 个样品', '3 个样品']);
-    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+    assert.match(dialog.querySelector('[role=alert]').textContent, /重新确认/);
     next();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests[1].merge, true);
     assert.equal(requests[1].source_count, 2);
     assert.equal(requests[1].target_count, 1);
     assert.equal(dialog.querySelector('.family-action strong').textContent, 'B');
-    assert.equal(dialog.querySelector('[role=alert]').textContent, 'changed');
+    assert.match(dialog.querySelector('[role=alert]').textContent, /重新确认/);
 });
 
 test('plus adds typed text, falls back to suggestions on empty and keeps invalid input', async t => {
@@ -371,4 +383,216 @@ test('filter triggers toggle and keep stable family and element ordering', async
         }
         rows.reverse();
     }
+});
+
+test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const all = s => [...w.document.querySelectorAll(s)];
+    const rows = Array.from({length: 12}, (_, i) => ({
+        id: i ? 'H' + i : '晶 体.01', family: 'A', is_successful: i < 8 ? 1 : i === 8 ? 0 : i - 7,
+        dopants: i === 8 ? ['Co'] : [], actual_product: 'Measured', growth_method: 'Flux',
+        created_at: new Date(2025, 0, i + 1).toISOString(),
+    }));
+    const content = '[[晶 体.01]] [[missing]] `[[H1]]`\n\n- [x] tight\n\n## Tasks\n- [ ] one\n\n- [x] two\n' +
+        '\n<script>bad()</script> [x](javascript:alert(1)) [web](https://example.org) [bad](file:///tmp) $x$';
+    w.fetch = async url => ({ok: true, headers: {get: () => null}, json: async () =>
+        url.startsWith('/api/family-note') ? {family: 'A', content, version: 'a'} :
+            url.includes('/api/samples/') ? rows[0] : rows});
+    await w.editor.loadSampleList();
+    el('#family').value = 'A';
+    el('#sampleJournal').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(w.editor.journal.family, 'A');
+    assert.equal(all('#journalOverview .status-dot.success').length, 6);
+    assert.equal(all('#journalOverview .status-dot.fail').length, 0);
+    assert.equal(all('#journalOverview .status-dot').length, 9);
+    assert.equal(el('#journalOverview .journal-chip').textContent, 'H7');
+    assert.match(el('#journalOverview .journal-chip').title, /Measured.*\n.*Flux/);
+    assert.doesNotMatch(el('#journalOverview').textContent, /%/);
+    el('#journalOverview .journal-more').click();
+    assert.equal(all('#journalOverview .status-dot.success').length, 8);
+    assert.equal(all('.journal-task input:disabled').length, 3);
+    assert.equal(all('.journal-ref').length, 2);
+    assert.equal(el('.journal-ref').textContent, '晶 体.01');
+    assert.equal(el('.journal-ref:disabled').textContent, 'missing');
+    assert.equal(all('#journal article a').length, 1);
+    assert.equal(all('#journal article script').length, 0);
+    assert.ok(el('#journal article math'));
+    all('.journal-filters button').find(b => b.textContent.includes('Co')).click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(all('.sample-item').length, 1);
+    assert.match(el('#journalOverview p').textContent, /暂无非失败/);
+    el('#journal .btn-primary').click();
+    el('#journalText').value = 'draft';
+    el('#journalText').dispatchEvent(new w.Event('input'));
+    const fetch = w.fetch;
+    let reads = 0;
+    w.fetch = (...args) => { reads++; return fetch(...args); };
+    el('#sidebar').classList.add('open');
+    w.confirm = () => false;
+    await w.editor.selectSample('H1');
+    assert.equal(reads, 0);
+    assert.ok(el('#sidebar').classList.contains('open'));
+    assert.equal(el('#journalText').value, 'draft');
+    w.confirm = () => true;
+    await w.editor.selectSample('H1');
+    assert.equal(w.editor.journal.family, undefined);
+    assert.equal(el('#journalBack').hidden, false);
+});
+
+test('cancel opening a journal during sample save keeps the new version', async t => {
+    const w = await openEditor(t);
+    const writes = [], requests = [];
+    const sample = {id: 'B', family: 'A'};
+    let release;
+    w.fetch = async (url, options = {}) => {
+        requests.push(url);
+        if (options.method === 'PUT') {
+            writes.push(options.headers['If-Match']);
+            if (writes.length === 1) await new Promise(resolve => { release = resolve; });
+        }
+        return {ok: true, headers: {get: () => '"v' + writes.length + '"'},
+            json: async () => url.includes('?') ? [sample] : sample};
+    };
+    await w.editor.selectSample('B');
+    w.editor.notes.value = 'changed';
+    w.editor.notes.dispatchEvent(new w.Event('input', {bubbles: true}));
+    const pending = w.editor.saveSample();
+    w.confirm = () => false;
+    await w.document.getElementById('sampleJournal').onclick();
+    release();
+    await pending;
+    await w.editor.saveSample();
+    assert.equal(requests.some(url => url.startsWith('/api/family-note')), false);
+    assert.deepEqual(writes, ['"v0"', '"v1"']);
+});
+
+test('sample buttons and computed fields protect unsaved changes before opening a journal', async t => {
+    const w = await openEditor(t);
+    const sample = {id: 'B', family: 'A', results_en: 'result', growth_process_en: 'growth',
+        element_ratios: [{element: 'Co', ratio: 1}], actual_masses: [{mass: 1}]};
+    w.fetch = async url => ({ok: true, headers: {get: () => null}, json: async () =>
+        url.endsWith('translate') ? {translation: '译文'} :
+        url.endsWith('calculate_mass') ? {results: [{element: 'Co', mass: 2}]} : sample});
+    let prompts = 0;
+    w.confirm = () => { prompts++; return false; };
+    w.editor.bindEvents();
+    for (const selector of ['#btnNow', '#addElementBtn', '.element-row-del', '#calculateBtn', '#translateGrowthBtn', '#translateResultsBtn']) {
+        await w.editor.selectSample('B');
+        w.document.querySelector(selector).click();
+        await new Promise(resolve => setImmediate(resolve));
+        await w.document.getElementById('sampleJournal').onclick();
+        assert.equal(prompts, 1, selector);
+        prompts = 0;
+    }
+});
+
+test('delete conflicts refresh the version and remove deletion when a sample is added', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const dialog = el('#familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    w.confirm = () => true;
+    const versions = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.method === 'DELETE') {
+            versions.push(options.headers['If-Match']);
+            return {status: 409, json: async () => ({error: versions.length === 1 ?
+                '研究记录已变化，请重新加载' : '仅可删除没有样品的体系记录'})};
+        }
+        return {ok: true, json: async () => [{name: 'A', count: versions.length === 2 ? 1 : 0, version: 'v' + versions.length}]};
+    };
+    await w.editor.manageFamilies();
+    await el('#familyDialog .btn-danger').onclick();
+    assert.match(el('#familyDialog [role=alert]').textContent, /最新内容/);
+    await el('#familyDialog .btn-danger').onclick();
+    assert.deepEqual(versions, ['"v0"', '"v1"']);
+    assert.equal(el('#familyDialog .btn-danger'), null);
+    assert.match(el('#familyDialog [role=alert]').textContent, /已有样品/);
+});
+
+test('legacy rows, empty journal export and conflicts in history and edit mode', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const drawer = el('#journalHistory');
+    drawer.showModal = () => { drawer.open = true; };
+    const note = {family: 'A', id: 2, origin: 'A', version: 'v2', content: '', source: 'manual'};
+    const past = {...note, id: 1, content: 'first'};
+    w.fetch = async (url, options = {}) => {
+        if (url.endsWith('id=2') || options.method === 'PUT') {
+            return {status: 409, json: async () => ({error: '研究记录已变化，请重新加载'})};
+        }
+        return {ok: true, json: async () =>
+            url.startsWith('/api/samples') ? [{id: 'old', family: 'A', created_at: null, is_successful: null},
+                {id: 'new', family: 'A', created_at: '2026-01-01', is_successful: 2}] :
+            url.endsWith('id=1') ? past : url.includes('history') ? [note, past] : note};
+    };
+    el('#family').value = 'A';
+    await el('#sampleJournal').onclick();
+    assert.deepEqual([...w.document.querySelectorAll('#journalOverview .status-dot.pending')].map(dot => dot.parentNode.textContent), ['new', 'old']);
+    const [history, download, edit] = w.document.querySelectorAll('#journal .journal-head button');
+    assert.equal(download.disabled, true);
+    assert.equal(history.disabled, false);
+    await history.onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    const alert = drawer.querySelector('[role=alert]');
+    assert.match(alert.textContent, /对比或恢复/);
+    await drawer.querySelector('.journal-versions button:last-child').onclick();
+    assert.equal(alert.textContent, '');
+    assert.equal(drawer.querySelector('article').textContent.trim(), 'first');
+    w.confirm = () => true;
+    drawer.querySelector('.btn-primary').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(alert.textContent, /对比或恢复/);
+    drawer.open = false;
+    edit.click();
+    el('#journalText').value = 'draft';
+    el('#journalText').dispatchEvent(new w.Event('input'));
+    await el('#journal .btn-primary').onclick();
+    assert.match(el('#toastContainer').textContent, /复制.*草稿/);
+    assert.equal(el('#journalText').value, 'draft');
+});
+
+test('edits during slow navigation stay visible and catalog reload preserves reading position', async t => {
+    const w = await openEditor(t);
+    const el = selector => w.document.querySelector(selector);
+    const sample = {id: 'B', family: 'A'};
+    const note = {family: 'A', content: 'initial'};
+    let release, slow = false;
+    w.fetch = async url => {
+        if (slow) await new Promise(resolve => { release = resolve; });
+        return {ok: true, headers: {get: () => null}, json: async () =>
+            url.startsWith('/api/family-note') ? note : url.includes('/api/samples/') ? sample : [sample]};
+    };
+    w.confirm = () => true;
+    await w.editor.selectSample('B');
+    slow = true;
+    const opening = el('#sampleJournal').onclick();
+    w.editor.notes.value = 'still editing';
+    w.editor.notes.dispatchEvent(new w.Event('input', {bubbles: true}));
+    slow = false;
+    release();
+    await opening;
+    assert.equal(w.editor.journal.family, undefined);
+    assert.equal(w.editor.notes.value, 'still editing');
+
+    await el('#sampleJournal').onclick();
+    const panel = el('#mainPanel');
+    panel.scrollTop = 450;
+    // Simulate the scroll reset that can occur when the browser removes a long article.
+    const html = Object.getOwnPropertyDescriptor(w.Element.prototype, 'innerHTML');
+    Object.defineProperty(el('#journal'), 'innerHTML', {
+        set(value) { panel.scrollTop = 0; html.set.call(this, value); }
+    });
+    await w.editor.loadSampleList();
+    assert.equal(panel.scrollTop, 450);
+    el('#journal .btn-primary').click();
+    slow = true;
+    const leaving = w.editor.selectSample('B');
+    el('#journalText').value = 'latest draft';
+    el('#journalText').dispatchEvent(new w.Event('input'));
+    release();
+    assert.equal(await leaving, false);
+    assert.equal(el('#journalText').value, 'latest draft');
 });

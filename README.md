@@ -48,6 +48,16 @@ The assistant searches saved text, reads multiple exact sample IDs for compariso
 - **Language-Specific Word/CSV/PPTX Export** — Word exports use the `lang` value to select corresponding saved fields (`zh` → `growth_process` / `results`, `en` → `growth_process_en` / `results_en`) and never fall back across languages. Total CSV/PPTX exports first open a sample-selection dialog, initially select all samples matching the current family and dopant filters, and keep selections when switching filters. The selection dialog keeps the current sample-list order, while the actual CSV/PPTX output uses the exact reverse of that current order, so no independent time-field sorting is applied. CSV keeps the first seven columns in order and appends Family, Dopants and Tags after Actual Product. Word includes these fields in the sample information and PPTX shows them under each sample title. Element ratios are placed on the first line of the Growth Process cell and the language-specific growth process follows on a new line. Growth Method and Actual Product use their saved text in both languages. PPTX creates one overview table plus one slide per selected sample, with growth method and actual product below the existing results and growth-process regions. The CSV/PPTX GET routes continue to export all samples for backward compatibility; selected exports use POST with a JSON `sample_ids` list. Unsaved drafts are not included in exported files.
 - **Auto Backup** — Complete database snapshots include chat and action records. Daily incrementals track attachment additions, changes, and deletions; restoration applies a full baseline and its subsequent incremental chain with a CLI preview and confirmation.
 
+## Family research journals
+
+Select a family in the sidebar and open **Family journal**, or use the book icon beside a sample’s family. The summary counts every sample in that family. Dopant filters narrow the list and both shortcut rows. Failed samples stay in the counts and the sample list. Each row starts with the latest six samples (four on phones), ordered by sintering start or creation time.
+
+Edit up to 100,000 characters of Markdown. Use `[[H035]]` for a sample link, dollar signs for formulas and `- [ ]` for read-only tasks. Missing links appear disabled. Save explicitly. **Export MD** downloads the saved source. The AI assistant can read a saved journal and propose changes with a line diff. Review each card before saving. Undo is available for 30 minutes if the journal has not changed.
+
+Compare a past version with the current text or restore it as a new version. Renaming moves the history. Merging appends the source text to the destination and keeps both histories. A concurrent edit or an oversized merge aborts the whole operation. Journals without samples remain in family management, where deleting one removes its entire history.
+
+**Upgrade note.** Existing read-only tokens also grant access to the family index and current journal text, including families with no samples. Only signed-in web sessions can access version history. If you use an external chat provider, it receives the selected family name and any journal content requested by the assistant.
+
 ## Tech Stack
 
 | Component | Technology |
@@ -144,6 +154,8 @@ m_B = m_A × (r_B / r_A) × (M_B / M_A)
 
 | Method | Path | Description |
 |--------|------|-------------|
+| GET | `/api/families` | Family names, sample counts and current journal version hashes |
+| GET | `/api/families/<name>` | Current Markdown in `content` and journal metadata. URL-encode the name |
 | GET | `/api/samples?q=xxx` | List & Search samples |
 | POST | `/api/samples` | Create new sample |
 | GET | `/api/samples/<id>` | Sample details |
@@ -165,7 +177,7 @@ m_B = m_A × (r_B / r_A) × (M_B / M_A)
 
 ## Backup and Restore
 
-Backups include the entire SQLite database: samples, chat conversations, messages, and confirmation / cancellation / save / undo states. Uploaded files are also backed up. Microsoft To Do cloud tasks are outside the local backup scope.
+Backups include the entire SQLite database with samples, family journals, all versions, conversations, messages and operation card states. Uploaded files are also backed up. Microsoft To Do cloud tasks are outside the local backup scope.
 
 Startup runs a full backup followed by an incremental backup. The default intervals are 24 hours for incrementals and 7 days for full backups. A full archive contains the database and every upload. Each incremental contains a complete database snapshot, added / modified attachments, deletion records, and links to its full baseline and previous incremental. The first incremental, including after an upgrade from the old format, creates a full baseline if needed.
 

@@ -20,6 +20,12 @@ AI_CHAT_MODEL = "gpt-4o"
 
 使用聊天会把当前会话的近期对话、当前选中的已保存样品及工具读取到的样品字段发送给所配置的模型服务。请求解读图片时，还会发送被读取的图片内容；普通文字查询不自动发送图片。不会发送未保存的表单草稿、非图片附件内容、本地文件路径或确认 / 撤销凭据。
 
+## 体系研究记录
+
+查看研究记录时，聊天上下文携带 `selected_family`。模型可通过工具读取该体系已保存的正文，未保存草稿不会发送。可以问“根据最近五个样品整理本体系的测量进展”，或要求“把这段进展追加到当前研究记录”。修改前必须在本轮先读取记录。追加自动分段，局部替换要求原文唯一匹配。确认和撤销各自检查会话、签名、有效期与当前版本，正文和卡片状态在同一事务更新。撤销以新版本保留修改前正文。首次创建的撤销会恢复为空正文。
+
+网页使用 `GET /api/family-note?name=NiBiTe` 获取当前正文，`PUT` 带上返回的 `ETag` 作为 `If-Match`，提交 `{"content":"..."}` 或 `{"restore":版本号}`。`GET /api/family-note/history?name=NiBiTe` 返回历史列表，追加 `&id=版本号` 并携带当前 `If-Match` 可查看旧版和逐行差异。删除仅限零样品体系，使用同路径 `DELETE /api/family-note?name=NiBiTe` 并校验版本。上述接口均需要网页登录。重命名及合并用体系列表返回的 `count` 和 `version` 填写 `source_count`、`target_count`、`source_version`、`target_version`。无记录时版本为 `null`，目标已存在时须显式提交 `merge: true`。
+
 ## 外部程序只读访问
 
 外部 AI 或脚本可用独立的 `READ_ONLY_API_TOKEN` 直接查询样品。使用以下命令生成随机令牌，将输出作为字符串填入服务器的 `config.py`，再重启 Python 进程。
@@ -36,6 +42,8 @@ READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
+| `GET /api/families` | 所有体系，包括零样品的研究记录，每项含 `name`、`count` 和 `version` |
+| `GET /api/families/<体系名>` | 当前正文 `content` 与版本信息，未建记录的已知体系返回空正文，未知体系返回 404 |
 | `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法、备注、体系、掺杂和标签，省略 `q` 不限制关键词 |
 | `GET /api/samples/<编号>` | 样品详情和附件元数据，每条附件记录提供相对本站的 `download_url` |
 | `GET /api/samples/<编号>/attachments/<类别>/<附件 ID>` | 以原文件名下载样品附件。类别与详情里的分组一致，包括 `photos`、`edx_images`、`xrd_images`、`data_files` 和 `other_files` |
@@ -46,13 +54,15 @@ AI 读取和确认卡支持 `family`、`dopants`、`tags`。体系名最多 120 
 
 AI 搜索每页返回 20 条摘要，`total`、`status_counts`、`undecided` 和 `success_rate` 均按全部命中样品计算。状态键 0 到 4 依次为失败、成功、待定、生长中、生长完成。后三种计为未判定。成功率为成功数除以成功与失败数之和，取值 0 到 1，没有已判定样品时为 `null`。
 
-这些接口也接受 `HEAD`。已启用的只读令牌在升级后即可下载样品附件，包括 `.dat`、CSV、PDF 和图片。下载时用同一令牌请求详情返回的 `download_url`。样品、类别或附件 ID 不匹配，或原文件已缺失时返回 `404`。其他路径及写入方法返回 `403`，包括聊天、导出和直接访问 `/uploads/`。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
+升级后，已有的只读令牌可读取体系列表及当前研究记录，不能读取历史版本。上述接口也接受 `HEAD`。已启用的只读令牌在升级后即可下载样品附件，包括 `.dat`、CSV、PDF 和图片。下载时用同一令牌请求详情返回的 `download_url`。样品、类别或附件 ID 不匹配，或原文件已缺失时返回 `404`。其他路径及写入方法返回 `403`，包括聊天、导出和直接访问 `/uploads/`。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
 
 `Basic` 等其他认证 scheme 沿用网页的密码登录与 Cookie 验证，兼容前置 HTTP Basic Auth 反向代理透传的 `Authorization` 头。反向代理负责验证 Basic 凭据，样品 API 仍需网页登录。只读响应中的附件元数据包含 ID、文件名、上传时间、EDX 识别数据和排序等字段。
 
 把 `CRYSTAL_READ_TOKEN` 环境变量设为生成的令牌，将示例域名替换为服务器的 HTTPS 地址。每次请求在 `Authorization` 请求头中发送令牌。
 
 ```bash
+curl 'https://your-domain.example/api/families/NiBiTe' -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+
 curl --get 'https://your-domain.example/api/samples' \
   --data-urlencode 'q=NbRhTe4' \
   -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
@@ -143,6 +153,8 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
 | 工具 / 接口 | 行为 |
 | --- | --- |
 | `search_samples` | 分页搜索已保存样品，每页 20 项 |
+| `read_family_note` | 按体系名读取已保存的 Markdown 原文 |
+| `propose_family_note` | 单独生成研究记录确认卡，支持 create、append、replace、rewrite |
 | `read_sample` | 读取指定样品的字段，不含附件内容或路径 |
 | `read_samples` | 一次精确读取最多 10 个编号，明确列出缺失编号 |
 | `list_sample_images` | 列出样品各附件区中的图片 ID 和文件名，不发送像素 |

@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/static/fonts/fonts.css">
     <link rel="stylesheet" href="/static/css/style.css">
     <link rel="stylesheet" href="/static/css/chat.css">
+    <link rel="stylesheet" href="/static/css/journal.css">
 </head>
 <body>
     <!-- 顶部导航栏 -->
@@ -68,6 +69,7 @@
                         </svg>
                     </button>
                 </div>
+                <button class="btn-outline" id="journalLink" hidden data-i18n="journal.title"></button>
                 <button class="btn-outline sort-toggle-btn" id="sortToggleBtn" onclick="toggleSortMode()" title="切换排序方式">
                     <span class="sort-icon">📅</span>
                     <span class="sort-label">按时间排序</span>
@@ -83,6 +85,8 @@
 
         <!-- 右侧面板 - 样品详情 -->
         <main class="main-panel" id="mainPanel">
+            <section id="journal" hidden></section>
+            <button class="btn-outline" id="journalBack" hidden data-i18n="journal.back"></button>
             <!-- 空状态 -->
             <div class="empty-state" id="emptyState">
                 <div class="empty-icon">🔬</div>
@@ -185,7 +189,12 @@
                     </div>
                     <div class="form-grid classification-fields">
                         <div class="form-group">
-                            <label for="family" data-i18n="classification.family">材料体系</label>
+                            <div class="journal-label">
+                                <label for="family" data-i18n="classification.family">材料体系</label>
+                                <button type="button" id="sampleJournal" hidden data-i18n-title="journal.title" data-i18n-attr="aria-label|journal.title">
+                                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5Q16 3 12 6v15"/></svg>
+                                </button>
+                            </div>
                             <input id="family" type="text" list="familyOptions" autocomplete="off" data-i18n-placeholder="classification.enterFamily">
                             <datalist id="familyOptions"></datalist>
                         </div>
@@ -559,6 +568,9 @@
     <script src="/static/js/vendor/markdown-it.umd.min.js"></script>
     <script src="/static/js/vendor/markdown-it-dollarmath.umd.min.js"></script>
     <script src="/static/js/vendor/katex.min.js"></script>
+    <dialog id="journalHistory" aria-labelledby="journalHistoryTitle"></dialog>
+    <script src="/static/js/markdown.js"></script>
+    <script src="/static/js/journal.js"></script>
     <script src="/static/js/chat.js"></script>
 </body>
 </html>
