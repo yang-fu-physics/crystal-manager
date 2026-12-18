@@ -413,3 +413,15 @@ def test_recorded_custom_upload_root_survives_migration(backup_store, upload, mo
     restored = Path(models.get_sample('A')['photos'][0]['filepath'])
     assert restored == target / 'A/photo.jpg'
     assert restored.read_bytes() == (b'updated' if incremental else b'original')
+
+
+def test_family_versions_survive_incremental_restore(backup_store, client):
+    models.create_sample({'id': 'A', 'family': 'NiBiTe'})
+    path = '/api/family-note?name=NiBiTe'
+    for content, backup_step in [('first', backup.run_full_backup), ('second', backup.run_backup)]:
+        tag = client.get(path).headers['ETag']
+        assert client.put(path, json={'content': content}, headers={'If-Match': tag}).status_code == 200
+        archive = Path(backup_step())
+    destination = backup_store / 'restored.db'
+    backup.restore_backup(archive.name, backup_store / 'files', destination)
+    assert [r[3] for r in rows(destination, 'family_versions')] == ['first', 'second']

@@ -66,6 +66,17 @@ has_pdf INTEGER DEFAULT 0,
             updated_at TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS family_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            family TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            content TEXT NOT NULL,
+            source TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS family_history ON family_versions (family, id);
+
         CREATE TABLE IF NOT EXISTS photos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             sample_id TEXT NOT NULL,

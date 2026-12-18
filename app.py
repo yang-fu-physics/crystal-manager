@@ -24,6 +24,7 @@ from docx.shared import Inches, Pt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config
 import models
+import family_notes
 import ai_chat
 import chat_history
 import todo_integration
@@ -34,6 +35,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from molmass_data import elenmentsmasstable
 
 app = Flask(__name__)
+app.register_blueprint(family_notes.api)
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max upload
 app.secret_key = config.SECRET_KEY
 SAMPLE_ATTACHMENT_COLLECTIONS = ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files')
@@ -84,8 +86,8 @@ def check_login():
         if read_write and not read_only and request.method == 'POST' and request.endpoint == 'external_proposals':
             return
         if request.method not in ('GET', 'HEAD') or request.endpoint not in (
-                'list_samples', 'get_sample', 'download_sample_attachment'):
-            return jsonify(error='只读令牌仅允许检索、读取样品和下载样品附件'), 403
+                'list_samples', 'get_sample', 'download_sample_attachment', 'families.index', 'families.detail'):
+            return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录'), 403
         g.read_only_token = True
         return
     if request.endpoint == 'external_proposals':
@@ -231,18 +233,13 @@ def rename_family():
     if not source or not target or source == target:
         raise BadRequest('原体系和新体系不能为空或相同')
     with models.transaction() as conn:
-        counts = dict(conn.execute('SELECT family, count(*) FROM samples WHERE family IN (?, ?) GROUP BY family',
-                                   (source, target)))
-        if source not in counts or (target in counts and data.get('merge') is not True):
-            raise Conflict('体系已变化，请刷新并确认是否合并')
-        if counts[source] != data.get('source_count') or counts.get(target, 0) != data.get('target_count'):
-            raise Conflict('样品数量已变化，请刷新后重新确认')
+        changed = family_notes.rename(conn, source, target, data)
         # Only advance the initiating editor's version if its draft was current.
         active = data.get('sample_id')
         sample = models.get_sample(active, conn=conn) if isinstance(active, str) and request.if_match else None
         updated_at = config.get_local_now().isoformat()
         conn.execute('UPDATE samples SET family=?, updated_at=? WHERE family=?', (target, updated_at, source))
-        response = jsonify(changed=counts[source], updated_at=updated_at)
+        response = jsonify(changed=changed, updated_at=updated_at)
         if sample and sample['family'] == source and request.if_match.contains_weak(ai_chat.fingerprint(sample)):
             _set_sample_version(response, models.get_sample(active, conn=conn))
     return response
@@ -485,7 +482,7 @@ def sample_chat():
     else:
         data = request.get_json(silent=True)
     if (not isinstance(data, dict)
-            or set(data) - {'conversation_id', 'revision', 'message', 'sample_id', 'lang'}
+            or set(data) - {'conversation_id', 'revision', 'message', 'sample_id', 'selected_family', 'lang'}
             or not isinstance(data.get('message'), str) or not data['message'].strip()
             or len(data['message']) > 12000 or not isinstance(data.get('conversation_id'), str)
             or type(data.get('revision')) is not int):
@@ -572,6 +569,13 @@ def confirm_sample_chat():
     with models.transaction() as conn:
         chat_history.transition(message, 'pending', 'confirming', conn=conn)
         proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
+        if proposal.get('kind') == 'family_note':
+            note = family_notes.save(conn, current, proposal['content'], 'ai', proposal['operation'])
+            undo = ai_chat.signer('crystal-chat-undo').dumps(dict(
+                id=uuid.uuid4().hex, kind='family_note', conversation_id=conversation_id,
+                family=note['family'], version=note['version'], before=current['id']))
+            revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
+            return jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision)
         values = {'id': proposal['sample_id'], **proposal['changes']}
         creating = proposal['operation'] == 'create'
         if creating:
@@ -602,6 +606,12 @@ def undo_sample_chat():
             chat_history.transition(message, 'saved', 'undoing', conn=conn)
             receipt, current = ai_chat.confirmed_undo(data.get('token'), conversation_id, conn=conn)
             before = receipt['before']
+            if receipt.get('kind') == 'family_note':
+                prior = family_notes.version(conn, receipt['family'], before) if before is not None else None
+                note = family_notes.save(conn, current, prior['content'] if prior else '', 'restore',
+                                         prior['created_at'] if prior else '')
+                revision = chat_history.transition(message, 'undoing', 'undone', conn=conn)
+                return jsonify(note=note, conversation_id=conversation_id, conversation_version=revision)
             sample_id = receipt['sample_id']
             if before is None:
                 models.delete_sample(sample_id, expected_sample=current, conn=conn)

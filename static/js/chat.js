@@ -1,21 +1,3 @@
-/* Model replies are Markdown. Only a signed proposal can be confirmed. */
-const chatMarkdown = window.markdownit({html: false, breaks: true})
-    .use(window.markdownitDollarmath.dollarmathPlugin, {
-        allow_space: false,
-        allow_digits: false,
-        allow_labels: false,
-        renderer: (content, {displayMode}) => window.katex.renderToString(content, {
-            displayMode, output: 'mathml', throwOnError: false, trust: false,
-        }),
-    });
-chatMarkdown.renderer.rules.image = (tokens, index, options, env, renderer) =>
-    chatMarkdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children, options, env));
-chatMarkdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
-    tokens[index].attrSet('target', '_blank');
-    tokens[index].attrSet('rel', 'noopener noreferrer');
-    return renderer.renderToken(tokens, index, options);
-};
-
 const chatCopy = {
     zh: {
         title: 'AI 样品助手', close: '收起助手', history: '聊天记录',
@@ -132,7 +114,8 @@ function chatElement(tag, className, text) {
     return element;
 }
 function updateChatContext() {
-    document.getElementById('aiChatContext').textContent = chatText('context') +
+    document.getElementById('aiChatContext').textContent = journal.family ?
+        t('journal.title') + ' · ' + journal.family : chatText('context') +
         (isNewSample ? chatText('draft') : (currentSampleId || chatText('none')));
 }
 function updateChatLanguage() {
@@ -261,7 +244,7 @@ function appendChatMessage(role, text, error = false, images = [], follow = true
     const body = chatElement('div', '', text);
     if (role === 'assistant' && !error) {
         body.className = 'ai-chat-markdown';
-        body.innerHTML = chatMarkdown.render(text);
+        body.innerHTML = safeMarkdown.render(text);
     }
     message.append(chatElement('small', '', chatText(role === 'user' ? 'user' : 'assistant')), body);
     if (images.length) {
@@ -386,8 +369,14 @@ function chatProposalCard(message) {
     const proposal = message.proposal;
     const card = chatElement('section', 'ai-chat-proposal');
     card.dataset.messageId = message.id;
-    card.append(chatElement('h3', '', chatText(proposal.operation) + proposal.sample_id));
-    proposal.diff.forEach(change => {
+    const note = proposal.kind === 'family_note';
+    if (note) {
+        card.append(chatElement('h3', '', t('journal.' + proposal.operation) + ' · ' + proposal.family),
+            lineDiff(proposal.diff));
+    } else {
+        card.append(chatElement('h3', '', chatText(proposal.operation) + proposal.sample_id));
+    }
+    if (!note) proposal.diff.forEach(change => {
         const diff = chatElement('div', 'ai-chat-diff');
         diff.append(chatElement('h4', '', chatFields[change.field][currentLang === 'zh' ? 0 : 1]),
             chatElement('div', 'ai-chat-diff-label', chatText('before')),
@@ -414,7 +403,9 @@ function chatProposalCard(message) {
         cancelled: 'cancelled', superseded: 'replaced', undone: 'undone',
         confirming: 'processing', undoing: 'processing', failed: 'failed',
     };
-    const outcome = chatElement('p', 'ai-chat-outcome', chatText(labels[message.state]) +
+    const messageText = key => note && ['saved', 'undone', 'uncertain', 'undoUncertain'].includes(key)
+        ? t('journal.card.' + key) : chatText(key);
+    const outcome = chatElement('p', 'ai-chat-outcome', messageText(labels[message.state]) +
         (message.outcome ? '\n' + message.outcome : ''));
     actions.append(confirm, cancel, undo, keep);
     card.append(actions, outcome);
@@ -433,6 +424,7 @@ function chatProposalCard(message) {
     });
     confirm.addEventListener('click', async () => {
         if (chatBusy) return;
+        if (note && !journal.allowAI(proposal.family)) return;
         confirm.disabled = cancel.disabled = true;
         setChatBusy(true, chatText('saving'));
         try {
@@ -441,9 +433,10 @@ function chatProposalCard(message) {
                 body: JSON.stringify({token: proposal.token}),
             });
             updateChatProposal(message, 'saved', data);
-            await loadSampleList(searchInput.value, true);
+            if (note) journal.updated(data.note);
+            else await loadSampleList(searchInput.value, true);
         } catch (error) {
-            outcome.textContent = chatText('uncertain') + '\n' + error.message;
+            outcome.textContent = messageText('uncertain') + '\n' + error.message;
         } finally { setChatBusy(false); }
     });
     keep.addEventListener('click', () => {
@@ -451,7 +444,7 @@ function chatProposalCard(message) {
         undoReady = false;
         keep.hidden = true;
         undo.textContent = chatText('undo');
-        outcome.textContent = chatText('saved') + (message.outcome ? '\n' + message.outcome : '');
+        outcome.textContent = messageText('saved') + (message.outcome ? '\n' + message.outcome : '');
     });
     undo.addEventListener('click', async () => {
         if (chatBusy) return;
@@ -459,9 +452,11 @@ function chatProposalCard(message) {
             undoReady = true;
             keep.hidden = false;
             undo.textContent = chatText('confirmUndo');
-            outcome.textContent = chatText(proposal.operation === 'create' ? 'undoCreate' : 'undoUpdate') + proposal.sample_id;
+            outcome.textContent = note ? t('journal.undo', proposal.family) :
+                chatText(proposal.operation === 'create' ? 'undoCreate' : 'undoUpdate') + proposal.sample_id;
             return;
         }
+        if (note && !journal.allowAI(proposal.family)) return;
         undo.disabled = keep.disabled = true;
         setChatBusy(true, chatText('undoing'));
         try {
@@ -479,9 +474,10 @@ function chatProposalCard(message) {
                 updateChatContext();
             }
             updateChatProposal(message, 'undone', data);
-            await loadSampleList(searchInput.value, true);
+            if (note) journal.updated(data.note);
+            else await loadSampleList(searchInput.value, true);
         } catch (error) {
-            outcome.textContent = chatText('undoUncertain') + '\n' + error.message;
+            outcome.textContent = messageText('undoUncertain') + '\n' + error.message;
         } finally { setChatBusy(false); }
     });
     return card;
@@ -503,7 +499,7 @@ async function sendChatMessage(event) {
     let status = '';
     try {
         const payload = {conversation_id: chatConversation.id, revision: chatConversation.revision,
-            message: content, sample_id: currentSampleId, lang: currentLang};
+            message: content, sample_id: currentSampleId, selected_family: journal.family || null, lang: currentLang};
         let options;
         if (chatPendingImages.length) {
             const body = new FormData();
@@ -523,7 +519,7 @@ async function sendChatMessage(event) {
                 const follow = chatIsNearBottom();
                 if (replyText) {
                     if (!replyBody) replyBody = appendChatMessage('assistant', '', false, [], false);
-                    replyBody.innerHTML = chatMarkdown.render(replyText);
+                    replyBody.innerHTML = safeMarkdown.render(replyText);
                 } else if (replyBody) {
                     replyBody.parentElement.remove();
                     replyBody = null;
