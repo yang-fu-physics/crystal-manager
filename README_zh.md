@@ -31,8 +31,8 @@
 ## 功能特性
 
 - **AI 样品助手** — 桌面最右侧独立面板，手机和平板底部浮动抽屉。服务端保存会话，支持新建、历史切换、刷新恢复和已登录设备间续聊（共享历史）。支持查询样品、新建记录及修改生长制度、烧制时间、元素比例和称量质量。每次新建或修改都展示前后对比，必须点击“确认保存”才写入；保存后 30 分钟内可点击撤销并再次确认，恢复修改前内容或撤回新建。后续修改及附件会保护新建记录免被撤回。使用独立的 `AI_CHAT_*` 接口配置，模型需支持工具调用，并加载[样品操作技能](ai_skills/sample-management.md)。数据范围和确认规则见[使用说明](docs/ai-assistant.md)。
-- **外部读写令牌** — 独立的 `READ_WRITE_API_TOKEN` 默认关闭。外部 AI 可读取样品，通过 `POST /api/proposals` 提交最多 10 个样品的方案。支持体系研究记录的版本还可单独提交一份记录方案。操作者登录网页逐卡确认后写入。[配置与请求示例](docs/ai-assistant.md#外部程序提交写入方案)
-- **外部只读访问** — 独立的 `READ_ONLY_API_TOKEN` 允许外部 AI 或脚本检索样品、读取详情和下载 `.dat` 等样品附件原件。默认关闭，配置与调用示例见[只读接入说明](docs/ai-assistant.md#外部程序只读访问)。
+- **外部读写令牌** — 独立的 `READ_WRITE_API_TOKEN` 默认关闭。外部 AI 可读取样品，通过 `POST /api/proposals` 提交最多 10 个样品的方案。支持体系研究记录的版本还可单独提交一份记录方案。操作者登录网页逐卡确认后写入。详见[配置与请求示例](docs/ai-assistant.md#外部程序提交写入方案)及独立[外部 Agent Skill](skills/crystal-manager/SKILL.md)（供 Codex、Claude Code、Antigravity 等外部 AI 工具接入，内含接口限制、脱敏示例与零依赖 Python CLI，区别于网页内置助手加载的 `ai_skills/sample-management.md`）。
+- **外部只读访问** — 独立的 `READ_ONLY_API_TOKEN` 允许外部 AI 或脚本检索样品、读取详情和下载 `.dat` 等样品附件原件。默认关闭，配置与调用示例见[只读接入说明](docs/ai-assistant.md#外部程序只读访问)，也可通过[外部 Agent Skill](skills/crystal-manager/SKILL.md)快速接入。
 - **样品管理** — 新建、查看、编辑、删除、按状态及参数搜索样品，并支持全屏模式下的拖拽手动排序
 - **样品分类** — 可输入或选择单个材料体系，指定掺杂元素并添加多个标签。未填写掺杂的旧样品保留未分类状态。点亮“未掺杂”才表示明确未掺杂。复制时继承体系和掺杂，清空标签。侧栏可联动筛选，管理按钮支持重命名和合并，确认时显示受影响的样品数。筛选时暂停拖拽排序。
 - **基本信息** — 样品编号、目标产物、实际产物、生长方法、状态（成功/失败/待定/生长中/已出炉）、专属测量标记（电学/磁性/比热）、生长流程与烧制时间记录、结果、备注。列表卡片在目标产物右侧显示方法，下方单独显示实际产物；方法输入框位于烧制时间左侧。复制样品保留方法、清空实际产物；新字段支持检索、Word/CSV/PPTX 导出及 AI 确认修改，随数据库备份。
@@ -121,6 +121,10 @@ crystal_manager/
 ├── migrate_storage.py  # 文件存储结构迁移工具
 ├── molmass_data.py     # 元素摩尔质量数据
 ├── requirements.txt    # Python 依赖
+├── ai_skills/
+│   └── sample-management.md  # 网页内置 AI 助手操作技能
+├── skills/
+│   └── crystal-manager/      # 外部 AI Agent 独立 Skill（Bearer API CLI、接口限制与示例）
 ├── templates/
 │   ├── index.html      # 主页面
 │   └── login.html      # 登录页面
