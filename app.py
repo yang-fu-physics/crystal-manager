@@ -83,10 +83,13 @@ def check_login():
             return jsonify(error='API 令牌无效或未启用'), 401, {'WWW-Authenticate': 'Bearer'}
 
         # A shared value must never upgrade an existing read-only key.
-        if read_write and not read_only and request.method == 'POST' and request.endpoint == 'external_proposals':
+        can_submit = read_write and not read_only
+        if can_submit and request.method == 'POST' and request.endpoint == 'external_proposals':
             return
         if request.method not in ('GET', 'HEAD') or request.endpoint not in (
                 'list_samples', 'get_sample', 'download_sample_attachment', 'families.index', 'families.detail'):
+            if can_submit:
+                return jsonify(error='读写令牌仅允许只读查询、下载样品附件及通过 POST /api/proposals 提交待确认方案'), 403
             return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录'), 403
         g.read_only_token = True
         return

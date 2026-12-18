@@ -88,12 +88,17 @@ def test_missing_invalid_same_or_rotated_key_never_upgrades_reader(client, write
     assert client.post('/api/proposals', json=data, headers=writer).status_code == 401
     assert client.post('/api/proposals', json=data).status_code == 401
     reader = {'Authorization': 'Bearer read'}
-    assert client.post('/api/proposals', json=data, headers=reader).status_code == 403
+    denied = client.post('/api/proposals', json=data, headers=reader)
+    assert denied.status_code == 403 and '只读令牌' in denied.json['error']
     assert client.get('/api/samples', headers=reader).status_code == 200
     assert not chat_history.list_conversations()
 
 
 def test_writer_only_accesses_reader_routes_and_submission_even_with_cookie(client, app, writer):
+    for path in ('/api/samples', '/api/chat/confirm'):
+        denied = client.post(path, headers=writer, json={})
+        assert denied.status_code == 403
+        assert '读写令牌' in denied.json['error'] and 'POST /api/proposals' in denied.json['error']
     for rule in app.url_map.iter_rules():
         path = re.sub(r'<[^>]+>', '1', rule.rule)
         methods = rule.methods
