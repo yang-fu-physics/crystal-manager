@@ -48,11 +48,29 @@ def clean_secret(text):
     return value
 
 
+TOKEN_ERROR_MESSAGES = {
+    "env_invalid": "source: env; empty or contains line breaks/NUL",
+    "file_missing": "source: file; file not found",
+    "file_invalid_utf8": "source: file; not valid UTF-8",
+    "file_unreadable": "source: file; unreadable",
+    "file_invalid_format": "source: file; empty or contains line breaks/NUL",
+}
+
+
 def read_token_file(path_str):
-    path = Path(path_str).expanduser()
-    if not path.is_file():
-        return None
-    return clean_secret(path.read_text(encoding="utf-8-sig"))
+    try:
+        path = Path(path_str).expanduser()
+        if not path.is_file():
+            return None, "missing"
+        content = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return None, "invalid_utf8"
+    except (OSError, ValueError, RuntimeError):
+        return None, "unreadable"
+    tok = clean_secret(content)
+    if not tok:
+        return None, "invalid_format"
+    return tok, "file"
 
 
 def resolve_token_kind(kind):
@@ -66,30 +84,77 @@ def resolve_token_kind(kind):
         tok = clean_secret(raw)
         if tok:
             return tok, "env"
+        env_status = "env_invalid"
+    else:
+        env_status = None
 
     file_path = os.environ.get(file_var)
     if file_path:
-        tok = read_token_file(file_path)
+        tok, status = read_token_file(file_path)
         if tok:
             return tok, "file"
+        return None, f"file_{status}"
 
-    return None, None
+    return None, env_status
+
+
+def format_token_status(tok, src):
+    if tok:
+        return f"OK (source: {src})"
+    if src in TOKEN_ERROR_MESSAGES:
+        return f"INVALID ({TOKEN_ERROR_MESSAGES[src]})"
+    return "NOT FOUND"
 
 
 def validate_base_url(cli_base, allow_http=False):
     raw = (cli_base or os.environ.get("CRYSTAL_MANAGER_URL", "")).strip()
     if not raw:
         return None, "NOT SET (set CRYSTAL_MANAGER_URL or pass --base-url)"
-    if any(ch.isspace() for ch in raw):
-        return None, "INVALID (URL must not contain whitespace)"
-    parsed = urllib.parse.urlparse(raw)
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return None, "INVALID (URL must not contain whitespace or control characters)"
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None, "INVALID (malformed URL)"
     allowed_schemes = ("https", "http") if allow_http else ("https",)
     if parsed.scheme not in allowed_schemes:
         if parsed.scheme == "http":
             return None, "INVALID (HTTPS is required by default; pass --allow-http only for trusted local testing)"
         return None, "INVALID (must start with https://)"
-    if not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if (
+        not parsed.netloc
+        or "@" in parsed.netloc
+        or "\\" in parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
         return None, "INVALID (must be a clean origin/base URL without credentials, query, or fragment)"
+    try:
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None, "INVALID (invalid hostname or port)"
+    if not hostname:
+        return None, "INVALID (missing hostname)"
+    host_part = parsed.netloc
+    if host_part.startswith("["):
+        closing = host_part.find("]")
+        if closing == -1:
+            return None, "INVALID (malformed IPv6 host)"
+        port_part = host_part[closing + 1 :]
+    else:
+        _, sep, rest = host_part.partition(":")
+        port_part = f":{rest}" if sep else ""
+    if port_part:
+        if not port_part.startswith(":") or not port_part[1:].isascii() or not port_part[1:].isdigit():
+            return None, "INVALID (invalid port)"
+        port_num = int(port_part[1:])
+        if not (1 <= port_num <= 65535):
+            return None, "INVALID (port must be between 1 and 65535)"
+    if port is not None and not (1 <= port <= 65535):
+        return None, "INVALID (port must be between 1 and 65535)"
     return raw.rstrip("/"), parsed.scheme
 
 
@@ -104,16 +169,37 @@ def require_token(required_kind):
     if required_kind == "write":
         tok, src = resolve_token_kind("write")
         if not tok:
+            if src in TOKEN_ERROR_MESSAGES:
+                raise SystemExit(
+                    f"Read-write token invalid ({TOKEN_ERROR_MESSAGES[src]}). "
+                    "Check CRYSTAL_WRITE_TOKEN or CRYSTAL_WRITE_TOKEN_FILE."
+                )
             raise SystemExit("Read-write token not found. Set CRYSTAL_WRITE_TOKEN or CRYSTAL_WRITE_TOKEN_FILE.")
         return tok, src
-    tok, src = resolve_token_kind("read")
-    if tok:
-        return tok, src
+    r_tok, r_src = resolve_token_kind("read")
+    if r_tok:
+        return r_tok, r_src
     # Read-write token also grants all read-only endpoints.
-    tok, src = resolve_token_kind("write")
-    if tok:
-        return tok, src
+    w_tok, w_src = resolve_token_kind("write")
+    if w_tok:
+        return w_tok, w_src
+    err_src = r_src or w_src
+    if err_src in TOKEN_ERROR_MESSAGES:
+        raise SystemExit(
+            f"API token invalid ({TOKEN_ERROR_MESSAGES[err_src]}). "
+            "Check CRYSTAL_READ_TOKEN(_FILE) or CRYSTAL_WRITE_TOKEN(_FILE)."
+        )
     raise SystemExit("API token not found. Set CRYSTAL_READ_TOKEN(_FILE) or CRYSTAL_WRITE_TOKEN(_FILE).")
+
+
+def read_utf8_stdin():
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        try:
+            return buf.read().decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise SystemExit(f"Invalid UTF-8 input on stdin: {exc}") from exc
+    return sys.stdin.read().lstrip("\ufeff")
 
 
 def encode_path_segments(text):
@@ -123,9 +209,12 @@ def encode_path_segments(text):
 def resolve_same_origin(base, target):
     if target.startswith("//"):
         raise SystemExit("Refusing protocol-relative URL.")
-    parsed = urllib.parse.urlparse(target)
+    try:
+        parsed = urllib.parse.urlsplit(target)
+    except ValueError as exc:
+        raise SystemExit("Invalid download URL.") from exc
     if parsed.scheme:
-        base_parsed = urllib.parse.urlparse(base)
+        base_parsed = urllib.parse.urlsplit(base)
         if parsed.scheme != base_parsed.scheme or parsed.netloc != base_parsed.netloc:
             raise SystemExit("Refusing to send Bearer token to a different origin.")
         return target
@@ -233,7 +322,7 @@ def build_parser():
     p_prop = sub.add_parser("propose", help="Submit operator-confirmed write proposal (POST /api/proposals)")
     group = p_prop.add_mutually_exclusive_group(required=True)
     group.add_argument("--file", help="Path to UTF-8 JSON proposal file (BOM allowed)")
-    group.add_argument("--stdin", action="store_true", help="Read JSON proposal from stdin")
+    group.add_argument("--stdin", action="store_true", help="Read UTF-8 JSON proposal from stdin (BOM allowed)")
 
     return parser
 
@@ -247,11 +336,12 @@ def main():
         print(f"Base URL:    {'OK (' + url_info + ')' if base else url_info}")
         r_tok, r_src = resolve_token_kind("read")
         w_tok, w_src = resolve_token_kind("write")
-        print(f"Read token:  {'OK (source: ' + r_src + ')' if r_tok else 'NOT FOUND'}")
-        print(f"Write token: {'OK (source: ' + w_src + ')' if w_tok else 'NOT FOUND'}")
+        print(f"Read token:  {format_token_status(r_tok, r_src)}")
+        print(f"Write token: {format_token_status(w_tok, w_src)}")
         if r_tok and w_tok and r_tok == w_tok:
             print("WARNING: Read and write tokens are identical; server enforces read-only permissions.")
-        if not base or (not r_tok and not w_tok):
+        has_invalid_token = (r_tok is None and r_src is not None) or (w_tok is None and w_src is not None)
+        if not base or (not r_tok and not w_tok) or has_invalid_token:
             raise SystemExit(1)
         return
 
@@ -306,9 +396,12 @@ def main():
     if args.command == "propose":
         token, _ = require_token("write")
         if args.stdin:
-            raw = sys.stdin.read().lstrip("\ufeff")
+            raw = read_utf8_stdin()
         else:
-            raw = Path(args.file).read_text(encoding="utf-8-sig")
+            try:
+                raw = Path(args.file).read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise SystemExit(f"Failed to read UTF-8 JSON proposal file: {exc}") from exc
         try:
             json.loads(raw)
         except json.JSONDecodeError as exc:
