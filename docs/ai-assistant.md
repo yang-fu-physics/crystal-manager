@@ -65,6 +65,44 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
   -H "Authorization: Bearer $CRYSTAL_READ_TOKEN" --output measurement.dat
 ```
 
+## 外部程序提交写入方案
+
+在服务器运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`，用新生成的值设置 `config.py` 中的 `READ_WRITE_API_TOKEN`，然后重启服务。不要复用登录密码、模型密钥或只读令牌。空值或未配置时关闭。两把令牌相同时仅有读取权限。读写令牌可单独启用。
+
+读写令牌具有上节列出的全部读取能力，另外允许 `POST /api/proposals`。外部 AI 或脚本直接提交结构化 JSON，服务器无需调用模型。不能直接保存、删除、上传、合并、查看会话、确认或撤销，即使同一请求附带登录 Cookie。
+
+### 样品
+
+将调用端的环境变量 `CRYSTAL_WRITE_TOKEN` 设为读写令牌，仅通过 HTTPS 请求头发送。下面演示同时新建和修改样品。
+
+```bash
+curl 'https://your-domain.example/api/proposals' \
+  -H "Authorization: Bearer $CRYSTAL_WRITE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"operations":[
+    {"operation":"create","sample_id":"H043","changes":{"target_product":"NbRhTe4","growth_process":"1000 度退火"}},
+    {"operation":"update","sample_id":"H042","changes":{"sintering_duration":72}}
+  ]}'
+```
+
+每批 1 到 10 个不同编号，沿用内置助手 `propose_sample_changes` 的字段、配比校验及质量计算规则。任一项无效时整批不生成卡片。修改前可先读取 `GET /api/samples/<编号>`。省略字段保持原值。
+
+### 体系研究记录
+
+此功能仅在已安装体系研究记录模块的版本中可用。没有该模块时，提交 `family_note` 返回 400，样品方案不受影响。先读取 `GET /api/families/NiBiTe`，将返回的 `version` 填入下方示例。一次请求仅提交一份记录方案。
+
+```json
+{"family_note":{"family":"NiBiTe","version":"替换为读到的版本哈希","operation":"append","new_text":"检查 [[H043]] 的 EDX 数据。"}}
+```
+
+支持 `create`、`append`、`rewrite` 和 `replace`。局部替换还需要唯一匹配的 `old_text`。版本不匹配时返回 409。
+
+### 人工审核
+
+成功提交返回 HTTP 202、`state: pending`、`saved: false`、卡片数 `count`、`conversation_id` 和站内相对链接 `review_url`。请把该链接与服务地址组合后交给操作者，勿附带令牌。网页登录后直接打开独立的 External API 会话，也可以刷新 AI 助手的历史列表查找。每次提交会新建会话，避免重复提交同一请求。
+
+逐卡核对差异，30 分钟内点击确认才写入。确认时数据已变更会阻止保存。保存后可在网页按原规则撤销。更换或关闭令牌会阻止后续请求，已提交的待确认卡仍可由操作者取消或等待过期。
+
 ## 上传与解读图片
 
 点击聊天框的“添加图片”可多选图片，也可将剪贴板图片粘贴到输入框。发送前显示缩略图 / 文件名，可单独移除；只发图片时默认请求解读。手机和平板同样可从系统图片选择器添加。失败后保留输入和待发送图片，便于重试。
@@ -167,6 +205,8 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
 工具调用协议参考 [OpenAI 官方 Function calling 文档](https://developers.openai.com/api/docs/guides/function-calling)，图片输入格式参考 [OpenAI Docs：Images and vision](https://developers.openai.com/api/docs/guides/images-vision)。
 
 ## 验证
+
+`tests/test_read_write_token.py` 覆盖独立读写令牌、与只读令牌同值时的权限、审核会话隔离、无效批次、研究记录版本冲突及网页确认与撤销。
 
 ```bash
 pip install -r requirements-dev.txt

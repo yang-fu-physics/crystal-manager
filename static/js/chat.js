@@ -558,7 +558,16 @@ async function sendChatMessage(event) {
 async function initializeChat() {
     setChatBusy(true, chatText('loading'));
     try {
-        await loadAvailableChatConversation(localStorage.getItem('crystal-chat-conversation'));
+        const review = /^#review=([a-f0-9]{32})$/.exec(location.hash);
+        if (review) {
+            setChatOpen(true);
+            await loadChatConversations();
+            await loadChatConversation(review[1]);
+            chatMessages.scrollTop = 0;
+            history.replaceState(null, '', location.pathname + location.search);
+        } else {
+            await loadAvailableChatConversation(localStorage.getItem('crystal-chat-conversation'));
+        }
     } catch (error) {
         appendChatMessage('assistant', error.message, true);
     } finally { setChatBusy(false); }
