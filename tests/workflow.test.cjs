@@ -18,7 +18,7 @@ async function openEditor(t) {
         w.eval(fs.readFileSync('static/js/vendor/' + file + '.js', 'utf8'));
     }
     w.eval(['app', 'markdown', 'journal'].map(file => fs.readFileSync('static/js/' + file + '.js', 'utf8')).join('\n') +
-        '\nwindow.editor = {journal, updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
+        '\nwindow.editor = {journal, manageFamilies, bindEvents, updateI18n, openExportSelection, setExportSelectionChecked, bindClassification, copySample, loadSampleList, selectSample, uploadFiles, saveSample, moveEdx, field: sampleIdInput, notes: notesFieldInput};');
     return w;
 }
 
@@ -426,11 +426,173 @@ test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t
     el('#journal .btn-primary').click();
     el('#journalText').value = 'draft';
     el('#journalText').dispatchEvent(new w.Event('input'));
+    const fetch = w.fetch;
+    let reads = 0;
+    w.fetch = (...args) => { reads++; return fetch(...args); };
+    el('#sidebar').classList.add('open');
     w.confirm = () => false;
     await w.editor.selectSample('H1');
+    assert.equal(reads, 0);
+    assert.ok(el('#sidebar').classList.contains('open'));
     assert.equal(el('#journalText').value, 'draft');
     w.confirm = () => true;
     await w.editor.selectSample('H1');
     assert.equal(w.editor.journal.family, undefined);
     assert.equal(el('#journalBack').hidden, false);
+});
+
+test('cancel opening a journal during sample save keeps the new version', async t => {
+    const w = await openEditor(t);
+    const writes = [], requests = [];
+    const sample = {id: 'B', family: 'A'};
+    let release;
+    w.fetch = async (url, options = {}) => {
+        requests.push(url);
+        if (options.method === 'PUT') {
+            writes.push(options.headers['If-Match']);
+            if (writes.length === 1) await new Promise(resolve => { release = resolve; });
+        }
+        return {ok: true, headers: {get: () => '"v' + writes.length + '"'},
+            json: async () => url.includes('?') ? [sample] : sample};
+    };
+    await w.editor.selectSample('B');
+    w.editor.notes.value = 'changed';
+    w.editor.notes.dispatchEvent(new w.Event('input', {bubbles: true}));
+    const pending = w.editor.saveSample();
+    w.confirm = () => false;
+    await w.document.getElementById('sampleJournal').onclick();
+    release();
+    await pending;
+    await w.editor.saveSample();
+    assert.equal(requests.some(url => url.startsWith('/api/family-note')), false);
+    assert.deepEqual(writes, ['"v0"', '"v1"']);
+});
+
+test('sample buttons and computed fields protect unsaved changes before opening a journal', async t => {
+    const w = await openEditor(t);
+    const sample = {id: 'B', family: 'A', results_en: 'result', growth_process_en: 'growth',
+        element_ratios: [{element: 'Co', ratio: 1}], actual_masses: [{mass: 1}]};
+    w.fetch = async url => ({ok: true, headers: {get: () => null}, json: async () =>
+        url.endsWith('translate') ? {translation: '译文'} :
+        url.endsWith('calculate_mass') ? {results: [{element: 'Co', mass: 2}]} : sample});
+    let prompts = 0;
+    w.confirm = () => { prompts++; return false; };
+    w.editor.bindEvents();
+    for (const selector of ['#btnNow', '#addElementBtn', '.element-row-del', '#calculateBtn', '#translateGrowthBtn', '#translateResultsBtn']) {
+        await w.editor.selectSample('B');
+        w.document.querySelector(selector).click();
+        await new Promise(resolve => setImmediate(resolve));
+        await w.document.getElementById('sampleJournal').onclick();
+        assert.equal(prompts, 1, selector);
+        prompts = 0;
+    }
+});
+
+test('delete conflicts refresh the version and remove deletion when a sample is added', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const dialog = el('#familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    w.confirm = () => true;
+    const versions = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.method === 'DELETE') {
+            versions.push(options.headers['If-Match']);
+            return {status: 409, json: async () => ({error: versions.length === 1 ?
+                '研究记录已变化，请重新加载' : '仅可删除没有样品的体系记录'})};
+        }
+        return {ok: true, json: async () => [{name: 'A', count: versions.length === 2 ? 1 : 0, version: 'v' + versions.length}]};
+    };
+    await w.editor.manageFamilies();
+    await el('#familyDialog .btn-danger').onclick();
+    assert.match(el('#familyDialog [role=alert]').textContent, /最新内容/);
+    await el('#familyDialog .btn-danger').onclick();
+    assert.deepEqual(versions, ['"v0"', '"v1"']);
+    assert.equal(el('#familyDialog .btn-danger'), null);
+    assert.match(el('#familyDialog [role=alert]').textContent, /已有样品/);
+});
+
+test('legacy rows, empty journal export and conflicts in history and edit mode', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const drawer = el('#journalHistory');
+    drawer.showModal = () => { drawer.open = true; };
+    const note = {family: 'A', id: 2, origin: 'A', version: 'v2', content: '', source: 'manual'};
+    const past = {...note, id: 1, content: 'first'};
+    w.fetch = async (url, options = {}) => {
+        if (url.endsWith('id=2') || options.method === 'PUT') {
+            return {status: 409, json: async () => ({error: '研究记录已变化，请重新加载'})};
+        }
+        return {ok: true, json: async () =>
+            url.startsWith('/api/samples') ? [{id: 'old', family: 'A', created_at: null, is_successful: null},
+                {id: 'new', family: 'A', created_at: '2026-01-01', is_successful: 2}] :
+            url.endsWith('id=1') ? past : url.includes('history') ? [note, past] : note};
+    };
+    el('#family').value = 'A';
+    await el('#sampleJournal').onclick();
+    assert.deepEqual([...w.document.querySelectorAll('#journalOverview .status-dot.pending')].map(dot => dot.parentNode.textContent), ['new', 'old']);
+    const [history, download, edit] = w.document.querySelectorAll('#journal .journal-head button');
+    assert.equal(download.disabled, true);
+    assert.equal(history.disabled, false);
+    await history.onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    const alert = drawer.querySelector('[role=alert]');
+    assert.match(alert.textContent, /对比或恢复/);
+    await drawer.querySelector('.journal-versions button:last-child').onclick();
+    assert.equal(alert.textContent, '');
+    assert.equal(drawer.querySelector('article').textContent.trim(), 'first');
+    w.confirm = () => true;
+    drawer.querySelector('.btn-primary').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(alert.textContent, /对比或恢复/);
+    drawer.open = false;
+    edit.click();
+    el('#journalText').value = 'draft';
+    el('#journalText').dispatchEvent(new w.Event('input'));
+    await el('#journal .btn-primary').onclick();
+    assert.match(el('#toastContainer').textContent, /复制.*草稿/);
+    assert.equal(el('#journalText').value, 'draft');
+});
+
+test('edits during slow navigation stay visible and catalog reload preserves reading position', async t => {
+    const w = await openEditor(t);
+    const el = selector => w.document.querySelector(selector);
+    const sample = {id: 'B', family: 'A'};
+    const note = {family: 'A', content: 'initial'};
+    let release, slow = false;
+    w.fetch = async url => {
+        if (slow) await new Promise(resolve => { release = resolve; });
+        return {ok: true, headers: {get: () => null}, json: async () =>
+            url.startsWith('/api/family-note') ? note : url.includes('/api/samples/') ? sample : [sample]};
+    };
+    w.confirm = () => true;
+    await w.editor.selectSample('B');
+    slow = true;
+    const opening = el('#sampleJournal').onclick();
+    w.editor.notes.value = 'still editing';
+    w.editor.notes.dispatchEvent(new w.Event('input', {bubbles: true}));
+    slow = false;
+    release();
+    await opening;
+    assert.equal(w.editor.journal.family, undefined);
+    assert.equal(w.editor.notes.value, 'still editing');
+
+    await el('#sampleJournal').onclick();
+    const panel = el('#mainPanel');
+    panel.scrollTop = 450;
+    // Simulate the scroll reset that can occur when the browser removes a long article.
+    const html = Object.getOwnPropertyDescriptor(w.Element.prototype, 'innerHTML');
+    Object.defineProperty(el('#journal'), 'innerHTML', {
+        set(value) { panel.scrollTop = 0; html.set.call(this, value); }
+    });
+    await w.editor.loadSampleList();
+    assert.equal(panel.scrollTop, 450);
+    el('#journal .btn-primary').click();
+    slow = true;
+    const leaving = w.editor.selectSample('B');
+    el('#journalText').value = 'latest draft';
+    el('#journalText').dispatchEvent(new w.Event('input'));
+    release();
+    assert.equal(await leaving, false);
+    assert.equal(el('#journalText').value, 'latest draft');
 });

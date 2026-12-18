@@ -68,6 +68,8 @@ def test_history_diff_is_bound_to_current_revision(client):
     current = write(client, 'A', 'first\nnew').json
     url = '/api/family-note/history?name=A&id=' + str(past['id'])
     headers = {'If-Match': '"' + current['version'] + '"'}
+    assert client.get(url).status_code == 409
+    assert client.get(url, headers={'If-Match': '*'}).status_code == 409
     detail = client.get(url, headers=headers).json
     assert detail['content'] == past['content']
     assert detail['diff'][-2:] == ['-old', '+new']

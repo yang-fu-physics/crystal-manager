@@ -125,7 +125,7 @@ def history():
         if 'id' in request.args:
             past = version(conn, name, request.args.get('id', type=int))
             current = get(conn, name)
-            if not request.if_match.contains_weak(current['version']):
+            if request.if_match.star_tag or not request.if_match.contains_weak(current['version']):
                 raise Conflict('研究记录已变化，请重新加载')
             result = jsonify(**past, diff=changes(past['content'], current['content']))
         else:

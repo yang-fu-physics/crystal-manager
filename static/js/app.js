@@ -810,10 +810,10 @@ function bindEvents() {
     }
 
     // Sample list click - event delegation (handles special chars in IDs)
-    sampleList.addEventListener('click', (e) => {
+    sampleList.addEventListener('click', async (e) => {
         const item = e.target.closest('.sample-item');
         if (item && item.dataset.id) {
-            selectSample(item.dataset.id);
+            if (!await selectSample(item.dataset.id)) return;
             // Exit fullscreen if active
             const sidebar = document.getElementById('sidebar');
             if (sidebar.classList.contains('is-fullscreen') && fullscreenListBtn) {
@@ -1062,7 +1062,10 @@ async function translateGrowthProcess() {
         const translation = typeof data.translation === 'string' ? data.translation.trim() : '';
         if (!translation) throw new Error('empty translation');
 
-        targetField.value = translation;
+        if (targetField.value !== translation) {
+            targetField.value = translation;
+            targetField.dispatchEvent(new Event('input', {bubbles: true}));
+        }
         autoResizeTextarea(targetField);
         showToast(t('messages.growthTranslationCompleteUnsaved'), 'success');
     } catch (e) {
@@ -1109,7 +1112,10 @@ async function translateResults() {
         const translation = typeof data.translation === 'string' ? data.translation.trim() : '';
         if (!translation) throw new Error('empty translation');
 
-        targetField.value = translation;
+        if (targetField.value !== translation) {
+            targetField.value = translation;
+            targetField.dispatchEvent(new Event('input', {bubbles: true}));
+        }
         autoResizeTextarea(targetField);
         showToast(t('messages.translationCompleteUnsaved'), 'success');
     } catch (e) {
@@ -1268,6 +1274,7 @@ function sampleVersion(response) {
 }
 
 async function selectSample(id, scrollToTop = true) {
+    if (!journal.canLeave()) return false;
     const requestId = ++selectionRequest;
     closeSidebar(); // auto-close on mobile
 
@@ -1276,7 +1283,7 @@ async function selectSample(id, scrollToTop = true) {
         if (!resp.ok) throw new Error(t('messages.fetchSampleFailed'));
         const sample = await resp.json();
 
-        if (requestId !== selectionRequest || !journal.canLeave()) return false;
+        if (requestId !== selectionRequest) return false;
         journal.leaveForSample();
         currentSampleId = id;
         isNewSample = false;
@@ -1877,7 +1884,12 @@ async function calculateMass() {
         rows.forEach(row => {
             const el = row.querySelector('.el-symbol').value.trim();
             if (resultMap[el]) {
-                row.querySelector('.el-mass').value = parseFloat(resultMap[el].mass).toFixed(4);
+                const mass = row.querySelector('.el-mass');
+                const value = parseFloat(resultMap[el].mass).toFixed(4);
+                if (mass.value !== value) {
+                    mass.value = value;
+                    mass.dispatchEvent(new Event('input', {bubbles: true}));
+                }
                 row.querySelector('.el-molar').value = resultMap[el].molar_mass;
             }
         });

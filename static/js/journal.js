@@ -12,6 +12,8 @@ translations.zh.journal = {
     edit: '编辑', source: '源码', split: '分栏', preview: '预览', toc: '本页目录', missing: '未找到该样品',
     hint: 'Markdown · 使用 [[样品编号]] 引用样品', discard: '有未保存的修改，确定放弃并离开？',
     finish: '请先保存或取消研究记录的编辑。', conflict: '记录已变化，请复制需要保留的草稿，重新打开后再编辑。',
+    historyConflict: '研究记录已变化，请重新打开记录再对比或恢复版本。',
+    deleteConflict: '研究记录已变化，请查看最新内容后再确认删除。', hasSamples: '该体系已有样品，无法删除研究记录。',
     total: '共 {0} 个样品', undecided: '未判定', success: '已成功', pending: '待定 / 进行中',
     more: '展开全部 ({0})', less: '收起', noMatch: '该筛选下暂无非失败样品', filter: '掺杂筛选',
     counts: '共掺样品按元素分别计数', saved: '记录已保存', failed: '研究记录操作失败', changes: '旧版 → 当前',
@@ -32,6 +34,9 @@ translations.en.journal = {
     edit: 'Edit', source: 'Source', split: 'Split', preview: 'Preview', toc: 'Contents', missing: 'Sample not found',
     hint: 'Markdown · Link a sample with [[sample ID]]', discard: 'Discard unsaved changes and leave?',
     finish: 'Save or cancel the journal edit first.', conflict: 'The journal changed. Copy your draft before reopening it to edit.',
+    historyConflict: 'The journal changed. Reopen it before comparing or restoring versions.',
+    deleteConflict: 'The journal changed. Review the latest content before deleting it.',
+    hasSamples: 'This family now has samples. Its journal cannot be deleted.',
     total: '{0} samples', undecided: 'Undecided', success: 'Successful', pending: 'Pending / ongoing',
     more: 'Show all ({0})', less: 'Collapse', noMatch: 'No non-failed samples match this filter', filter: 'Dopants',
     counts: 'Co-doped samples count once per element', saved: 'Journal saved', failed: 'Journal request failed',
@@ -57,7 +62,7 @@ const journal = (() => {
     const panel = byId('mainPanel'), page = byId('journal'), drawer = byId('journalHistory');
     const link = byId('journalLink'), back = byId('journalBack'), sampleButton = byId('sampleJournal');
     const mobile = window.matchMedia('(max-width: 768px)');
-    let doc = null, draft = null, saving = false, sampleDirty = false;
+    let doc = null, draft = null, saving = false, sampleEdits = 0;
     let lastFamily = '', lastTop = 0, tab = 'source', renderedCatalog;
     const expanded = new Set();
 
@@ -74,9 +79,9 @@ const journal = (() => {
         sampleButton.hidden = !familyInput.value.trim();
     }
     familyInput.addEventListener('input', sampleLink);
-    sampleForm.addEventListener('input', () => { sampleDirty = true; });
+    sampleForm.addEventListener('input', () => { sampleEdits++; });
     sampleForm.addEventListener('click', event => {
-        if (event.target.closest('.chip-box button, .toggle-btn, #undoped')) sampleDirty = true;
+        if (event.target.closest('.chip-box button, .toggle-btn, #undoped, #btnNow, #addElementBtn, .element-row-del')) sampleEdits++;
     });
 
     const dirty = () => draft !== null && draft !== doc.content;
@@ -107,11 +112,15 @@ const journal = (() => {
         if (message.includes('不存在') || message.includes('未找到')) return j('missingFamily');
         return currentLang === 'zh' ? message : j('failed');
     }
-    async function request(url, options) {
+    async function request(url, options, conflict = 'historyConflict') {
         const res = await fetch(url, options);
         if (res.status === 204) return true;
         const data = await res.json();
-        if (!res.ok) throw new Error(res.status === 409 ? j('conflict') : errorMessage(data.error));
+        if (res.status === 409) {
+            const key = data.error.includes('没有样品') ? 'hasSamples' : conflict;
+            throw Object.assign(new Error(j(key)), {status: res.status});
+        }
+        if (!res.ok) throw new Error(errorMessage(data.error));
         return data;
     }
     function report(error) {
@@ -130,7 +139,7 @@ const journal = (() => {
         row.append(button(j('delete'), async () => {
             if (!allowManagement(name) || !confirm(j('deleteAsk', name))) return;
             try {
-                await request(url(name), {method: 'DELETE', headers: {'If-Match': '"' + version + '"'}});
+                await request(url(name), {method: 'DELETE', headers: {'If-Match': '"' + version + '"'}}, 'deleteConflict');
                 if (doc?.family === name) {
                     leaveForSample();
                     emptyState.style.display = 'flex';
@@ -138,7 +147,10 @@ const journal = (() => {
                 }
                 if (lastFamily === name) back.hidden = true;
                 await manageFamilies();
-            } catch (error) { report(error); }
+            } catch (error) {
+                if (error.status === 409 && familyDialog.open) await manageFamilies({message: error.message});
+                else report(error);
+            }
         }, 'btn-danger'));
     }
     function allowManagement(source, target) {
@@ -158,17 +170,20 @@ const journal = (() => {
             closeSidebar();
             return;
         }
+        if (!canLeave()) return;
+        if (!doc && sampleForm.style.display !== 'none' && (isNewSample || sampleEdits) && !confirm(j('discard'))) return;
+        const edits = sampleEdits;
         const id = ++selectionRequest;
         try {
             const next = await request(url(name));
-            if (id !== selectionRequest || !canLeave()) return;
-            if (!doc && sampleForm.style.display !== 'none' && (isNewSample || sampleDirty) && !confirm(j('discard'))) return;
+            if (id !== selectionRequest || edits !== sampleEdits || saving) return;
             if (familyDialog.open) familyDialog.close();
             if (isFullscreenList()) fullscreenListBtn.click();
             closeSidebar();
             if (name !== lastFamily && name !== doc?.family) expanded.clear();
             currentSampleId = originalData = sampleETag = null;
-            isEditing = isNewSample = sampleDirty = false;
+            isEditing = isNewSample = false;
+            sampleEdits = 0;
             sampleForm.style.display = emptyState.style.display = 'none';
             page.hidden = false;
             back.hidden = true;
@@ -193,8 +208,10 @@ const journal = (() => {
         link.hidden = !familyFilter || familyFilter === 'unclassified';
         link.classList.toggle('selected', doc?.family === familyFilter);
         if (doc && draft === null) {
+            const top = panel.scrollTop;
             if (renderedCatalog !== catalog) render();
             else overview();
+            panel.scrollTop = top;
         }
     }
     mobile.addEventListener('change', filters);
@@ -204,8 +221,8 @@ const journal = (() => {
         const all = catalog.filter(s => s.family === doc.family);
         const active = doc.family === familyFilter ? dopantFilter : '';
         const visible = all.filter(s => s.is_successful !== 0 && matchesDopant(s, active))
-            .sort((a, b) => (b.sintering_start || b.created_at).localeCompare(a.sintering_start || a.created_at)
-                || b.created_at.localeCompare(a.created_at));
+            .sort((a, b) => (b.sintering_start || b.created_at || '').localeCompare(a.sintering_start || a.created_at || '')
+                || (b.created_at || '').localeCompare(a.created_at || ''));
         const success = all.filter(s => s.is_successful === 1).length;
         const fail = all.filter(s => s.is_successful === 0).length;
         box.innerHTML = '<strong>' + [j('total', all.length), getExportStatusLabel(1) + ' ' + success,
@@ -220,11 +237,11 @@ const journal = (() => {
             for (const s of expanded.has(key) ? items : items.slice(0, limit)) {
                 const chip = button('', () => selectSample(s.id), 'journal-chip');
                 const dot = document.createElement('span');
-                dot.className = 'status-dot ' + ['', 'success', 'pending', 'growing', 'done'][s.is_successful];
+                dot.className = 'status-dot ' + (['', 'success', 'pending', 'growing', 'done'][s.is_successful] || 'pending');
                 const label = document.createElement('span');
                 label.textContent = s.id + (s.target_product ? ' · ' + s.target_product : '');
                 chip.append(dot, label);
-                chip.title = [getExportStatusLabel(s.is_successful), t('form.fields.actualProduct') + ' · ' + (s.actual_product || '—'),
+                chip.title = [getExportStatusLabel(s.is_successful ?? 2), t('form.fields.actualProduct') + ' · ' + (s.actual_product || '—'),
                     t('form.fields.growthMethod') + ' · ' + (s.growth_method || '—')].join('\n');
                 row.append(chip);
             }
@@ -301,13 +318,14 @@ const journal = (() => {
 
     async function save(data) {
         if (saving) return;
+        selectionRequest++;
         saving = true;
         const input = byId('journalText');
         if (input) input.readOnly = true;
         try {
             const next = await request(url(doc.family), {method: 'PUT',
                 headers: {'Content-Type': 'application/json', 'If-Match': '"' + doc.version + '"'},
-                body: JSON.stringify(data)});
+                body: JSON.stringify(data)}, 'restore' in data ? 'historyConflict' : 'conflict');
             if (drawer.open) drawer.close();
             doc = next;
             draft = null;
@@ -361,7 +379,11 @@ const journal = (() => {
                 tabs.append(b);
             }
             tabs.append(j('hint'));
-            input.oninput = sync;
+            input.oninput = () => {
+                // A pending navigation was confirmed for the previous draft only.
+                selectionRequest++;
+                sync();
+            };
             input.onkeydown = e => {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                     e.preventDefault();
@@ -379,7 +401,7 @@ const journal = (() => {
             file.click();
             setTimeout(() => URL.revokeObjectURL(file.href), 1000);
         });
-        download.disabled = !doc.id;
+        download.disabled = !doc.content;
         const history = button(j('history'), showHistory);
         history.disabled = !doc.id;
         actions.append(history, download, button(j('edit'), () => {
@@ -454,13 +476,17 @@ const journal = (() => {
                     for (const item of list.children) item.setAttribute('aria-pressed', item === b);
                     tabs.replaceChildren();
                     article.replaceChildren();
+                    drawer.querySelector('[role=alert]').textContent = '';
+                    const isSelected = () => list.isConnected && drawer.open && b.getAttribute('aria-pressed') === 'true' && active === doc;
                     try {
                         const entry = await request(path + '&id=' + v.id, {headers: {'If-Match': '"' + active.version + '"'}});
-                        if (!list.isConnected || !drawer.open || b.getAttribute('aria-pressed') !== 'true' || active !== doc) return;
+                        if (!isSelected()) return;
                         selected = entry;
                         tabs.append(full, diff, restore);
                         display(compare);
-                    } catch (e) { report(e); }
+                    } catch (e) {
+                        if (isSelected()) report(e);
+                    }
                 }, 'journal-chip');
                 list.append(b);
             }
@@ -469,7 +495,7 @@ const journal = (() => {
     }
     return {errorMessage, filters, management, sampleLink, families, renamed, allowManagement, canLeave, leaveForSample,
         language() { if (doc) render(); },
-        resetSample() { sampleDirty = false; },
+        resetSample() { sampleEdits = 0; },
         allowAI(name) {
             if (doc?.family !== name || draft === null) return true;
             showToast(j('finish'), 'warning');
