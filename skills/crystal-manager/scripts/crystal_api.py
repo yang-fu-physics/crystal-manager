@@ -235,24 +235,30 @@ def http_call(url, token, method="GET", body=None, timeout=30, out_file=None, fo
 
     if out_file is not None:
         dest = Path(out_file)
-        if dest.exists() and not force:
-            raise SystemExit(f"Refusing to overwrite existing file: {dest} (pass --force to overwrite)")
+        overwrite_error = "Refusing to overwrite existing file (pass --force to overwrite)"
+        try:
+            if not force and dest.exists():
+                raise SystemExit(overwrite_error)
+        except OSError as exc:
+            raise SystemExit(f"Cannot check download destination ({type(exc).__name__}).") from None
 
     try:
         with _OPENER.open(req, timeout=timeout) as resp:
             if out_file is not None:
-                dest = Path(out_file)
-                dest.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise SystemExit(f"Cannot create download directory ({type(exc).__name__}).") from None
                 data = resp.read()
                 mode = "wb" if force else "xb"
                 try:
                     with open(dest, mode) as fp:
                         fp.write(data)
-                except FileExistsError as exc:
-                    raise SystemExit(
-                        f"Refusing to overwrite existing file: {dest} (pass --force to overwrite)"
-                    ) from exc
-                print(f"Downloaded {len(data)} bytes to {dest}")
+                except FileExistsError:
+                    raise SystemExit(overwrite_error) from None
+                except OSError as exc:
+                    raise SystemExit(f"Cannot save download ({type(exc).__name__}).") from None
+                print(f"Downloaded {len(data)} bytes.")
                 return
             payload = json.loads(resp.read().decode("utf-8"))
             print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -400,8 +406,10 @@ def main():
         else:
             try:
                 raw = Path(args.file).read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeDecodeError) as exc:
-                raise SystemExit(f"Failed to read UTF-8 JSON proposal file: {exc}") from exc
+            except UnicodeDecodeError:
+                raise SystemExit("Proposal file must be UTF-8 encoded.") from None
+            except OSError as exc:
+                raise SystemExit(f"Cannot read proposal file ({type(exc).__name__}).") from None
         try:
             json.loads(raw)
         except json.JSONDecodeError as exc:
