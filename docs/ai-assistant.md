@@ -75,6 +75,8 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
   -H "Authorization: Bearer $CRYSTAL_READ_TOKEN" --output measurement.dat
 ```
 
+如果希望让外部 AI Agent 直接按规范调用上述只读接口及下载附件，可配合仓库内置的[外部 Agent Skill](../skills/crystal-manager/SKILL.md)使用。
+
 ## 外部程序提交写入方案
 
 在服务器运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`，用新生成的值设置 `config.py` 中的 `READ_WRITE_API_TOKEN`，然后重启服务。不要复用登录密码、模型密钥或只读令牌。空值或未配置时关闭。两把令牌相同时仅有读取权限。读写令牌可单独启用。
@@ -112,6 +114,15 @@ curl 'https://your-domain.example/api/proposals' \
 成功提交返回 HTTP 202、`state: pending`、`saved: false`、卡片数 `count`、`conversation_id` 和站内相对链接 `review_url`。请把该链接与服务地址组合后交给操作者，勿附带令牌。网页登录后直接打开独立的 External API 会话，也可以刷新 AI 助手的历史列表查找。每次提交会新建会话，避免重复提交同一请求。
 
 逐卡核对差异，30 分钟内点击确认才写入。确认时数据已变更会阻止保存。保存后可在网页按原规则撤销。更换或关闭令牌会阻止后续请求，已提交的待确认卡仍可由操作者取消或等待过期。
+
+### 外部 Agent Skill
+
+仓库在 `skills/crystal-manager/` 提供了面向外部 AI Agent（如 Codex、Claude Code、Antigravity 等）的独立 Skill，与网页内置助手自动加载的 [`ai_skills/sample-management.md`](../ai_skills/sample-management.md) 相互独立：
+
+- [`skills/crystal-manager/SKILL.md`](../skills/crystal-manager/SKILL.md)：外部双令牌权限边界、批量整理节奏与安全规范
+- [`skills/crystal-manager/references/api-and-limits.md`](../skills/crystal-manager/references/api-and-limits.md)：全部只读/提案接口、字段 Schema、硬性上限与错误码速查
+- [`skills/crystal-manager/references/examples.md`](../skills/crystal-manager/references/examples.md)：脱敏教学示例（检索筛选、批量分类、新建样品与研究记录编辑）
+- [`skills/crystal-manager/scripts/crystal_api.py`](../skills/crystal-manager/scripts/crystal_api.py)：基于 Python 3 标准库的零依赖跨平台 CLI（默认强制 HTTPS、禁止自动重定向转发令牌、下载默认防覆写）
 
 ## 上传与解读图片
 
