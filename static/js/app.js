@@ -1227,7 +1227,7 @@ async function loadSampleList(query = '', refreshCatalog = false) {
         const canDrag = isManual && isFullscreenList() && isReorderMode && !hasListFilter();
         sampleList.innerHTML = samples.map(s => `
             <li class="sample-item ${s.id === currentSampleId ? 'active' : ''}" 
-                data-id="${escapeHtml(s.id).replaceAll('"', '&quot;')}"
+                data-id="${escapeHtml(s.id)}"
                 ${canDrag ? 'draggable="true"' : ''}>
                 <div class="sample-item-id" style="align-items: flex-start;">
                     <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px;">
@@ -1251,7 +1251,7 @@ async function loadSampleList(query = '', refreshCatalog = false) {
                     ${s.growth_method ? `<span class="sample-item-method">${escapeHtml(s.growth_method)}</span>` : ''}
                 </div>
                 <div class="sample-item-actual-product"><span data-i18n="form.fields.actualProduct">${t('form.fields.actualProduct')}</span>：${escapeHtml(s.actual_product || '\u2014')}</div>
-                <div class="sample-item-date">${formatDate(s.sintering_start || s.created_at)}</div>
+                <div class="sample-item-date">${escapeHtml(formatDate(s.sintering_start || s.created_at))}</div>
                 <div class="sample-meta">${classificationBadges(s)}</div>
             </li>
         `).join('');
@@ -1788,9 +1788,9 @@ function addElementRow(element = '', ratio = '', molarMass = '', mass = '', isRe
     tr.innerHTML = `
         <td><input type="text" class="el-symbol" value="${escapeHtml(String(element))}" placeholder="Fe" 
              oninput="onElementInput(this)"></td>
-        <td><input type="number" class="el-ratio" value="${ratio}" placeholder="1" step="0.01" min="0.01" max="150"></td>
-        <td><input type="text" class="el-molar readonly-mass" value="${molarMass}" readonly tabindex="-1"></td>
-        <td><input type="number" class="el-mass" value="${formattedMass}" placeholder="—" step="0.0001" min="0" max="50"></td>
+        <td><input type="number" class="el-ratio" value="${escapeHtml(ratio)}" placeholder="1" step="0.01" min="0.01" max="150"></td>
+        <td><input type="text" class="el-molar readonly-mass" value="${escapeHtml(molarMass)}" readonly tabindex="-1"></td>
+        <td><input type="number" class="el-mass" value="${escapeHtml(formattedMass)}" placeholder="—" step="0.0001" min="0" max="50"></td>
         <td style="text-align:center"><input type="radio" name="refElement" class="ref-radio" ${isRef ? 'checked' : ''}></td>
         <td><button class="element-row-del" onclick="this.closest('tr').remove()">×</button></td>
     `;
@@ -2037,7 +2037,7 @@ function renderPhotos(photos) {
         const src = getUploadUrl(p.filepath);
         const thumbSrc = src + '?thumb=1';
         return `
-            <div class="photo-item" onclick="openModal('${escapeJs(src)}')">
+            <div class="photo-item" data-preview="${src}">
                 <img src="${thumbSrc}" alt="${escapeHtml(p.filename)}" loading="lazy">
                 <button class="photo-delete" onclick="event.stopPropagation(); deleteAttachment('photos', ${p.id})" title="删除">×</button>
             </div>
@@ -2061,7 +2061,7 @@ function renderXrd(xrdImages) {
         if (isImage) {
             // XRD images should not use thumbnails to preserve clarity, use original src
             return `
-                <div class="photo-item xrd-item" onclick="openModal('${escapeJs(src)}')">
+                <div class="photo-item xrd-item" data-preview="${src}">
                     <img src="${src}" alt="${escapeHtml(filename)}" loading="lazy">
                     <button class="photo-delete" onclick="event.stopPropagation(); deleteAttachment('xrd', ${p.id})" title="删除">×</button>
                 </div>
@@ -2134,13 +2134,13 @@ function buildEdxTableHtml(recognizedData) {
         // Spectra rows
         spectra.forEach(sp => {
             html += `<tr><td class="edx-row-label">${escapeHtml(translateEdxLabel(sp.label || ''))}</td>`;
-            (sp.values || []).forEach(v => { html += `<td>${v ?? '—'}</td>`; });
+            (sp.values || []).forEach(v => { html += `<td>${escapeHtml(v ?? '—')}</td>`; });
             html += '</tr>';
         });
         // Average row (highlighted)
         if (average && average.values) {
             html += `<tr class="edx-avg-row"><td class="edx-row-label">${escapeHtml(translateEdxLabel(average.label || t('messages.edxHeader.average')))}</td>`;
-            (average.values || []).forEach(v => { html += `<td>${v ?? '—'}</td>`; });
+            (average.values || []).forEach(v => { html += `<td>${escapeHtml(v ?? '—')}</td>`; });
             html += '</tr>';
         }
         html += '</tbody></table>';
@@ -2152,7 +2152,7 @@ function buildEdxTableHtml(recognizedData) {
         let html = '<table class="edx-table">';
         html += `<thead><tr><th>${t('messages.edxHeader.element')}</th><th>${t('messages.edxHeader.wt')}</th><th>${t('messages.edxHeader.at')}</th></tr></thead><tbody>`;
         recognizedData.forEach(d => {
-            html += `<tr><td>${escapeHtml(d.element)}</td><td>${d.weight_percent ?? '—'}</td><td>${d.atomic_percent ?? '—'}</td></tr>`;
+            html += `<tr><td>${escapeHtml(d.element)}</td><td>${escapeHtml(d.weight_percent ?? '—')}</td><td>${escapeHtml(d.atomic_percent ?? '—')}</td></tr>`;
         });
         html += '</tbody></table>';
         return html;
@@ -2198,7 +2198,7 @@ function renderEdxList(edxImages) {
                     </div>
                 </div>
                 <div class="edx-content">
-                    <div class="edx-image" onclick="openModal('${escapeJs(src)}')">
+                    <div class="edx-image" data-preview="${src}">
                         <img src="${thumbSrc}" alt="${escapeHtml(edx.filename)}" loading="lazy">
                     </div>
                     <div class="edx-table-container" id="edxTable_${edx.id}">
@@ -2264,7 +2264,7 @@ function renderDataFiles(files) {
                 <div class="file-icon">📄</div>
                 <div>
                     <div class="file-name">${escapeHtml(f.filename)}</div>
-                    <div class="file-date">${formatDate(f.uploaded_at)}</div>
+                    <div class="file-date">${escapeHtml(formatDate(f.uploaded_at))}</div>
                 </div>
             </div>
             <div class="file-actions">
@@ -2307,7 +2307,7 @@ function renderOtherFiles(files) {
                 <div class="file-icon">📂</div>
                 <div>
                     <div class="file-name">${escapeHtml(f.filename)}</div>
-                    <div class="file-date">${formatDate(f.uploaded_at)}</div>
+                    <div class="file-date">${escapeHtml(formatDate(f.uploaded_at))}</div>
                 </div>
             </div>
             <div class="file-actions">
@@ -2471,23 +2471,25 @@ function getUploadUrl(filepath) {
     // filepath is absolute, convert to relative URL
     // Example: C:\...\uploads\photos\xxx.jpg -> /uploads/photos/xxx.jpg
     if (!filepath) return '';
-    const parts = filepath.replace(/\\/g, '/').split('/uploads/');
-    if (parts.length > 1) {
-        return '/uploads/' + parts[parts.length - 1];
-    }
-    return filepath;
+    const path = filepath.replace(/\\/g, '/');
+    const start = path.indexOf('/uploads/');
+    if (start < 0) return '';
+    const parts = path.slice(start + '/uploads/'.length).split('/');
+    if (parts.some(part => !part || part === '.' || part === '..')) return '';
+    return '/uploads/' + parts.map(part => encodeURIComponent(part).replaceAll("'", '%27')).join('/');
 }
 
 function escapeHtml(str) {
     if (str === null || str === undefined) return '';
     const div = document.createElement('div');
     div.textContent = String(str);
-    return div.innerHTML;
+    return div.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
-function escapeJs(str) {
-    return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '\\"');
-}
+document.addEventListener('click', event => {
+    const preview = event.target.closest('[data-preview]');
+    if (preview?.dataset.preview) openModal(preview.dataset.preview);
+});
 
 function formatDate(dateStr) {
     if (!dateStr) return '';

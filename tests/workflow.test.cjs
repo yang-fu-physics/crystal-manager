@@ -648,3 +648,17 @@ test('edits during slow navigation stay visible and catalog reload preserves rea
     assert.equal(await leaving, false);
     assert.equal(el('#journalText').value, 'latest draft');
 });
+
+test('attachment names and EDX values remain text', async t => {
+    const w = await openEditor(t);
+    const filename = '晶体 "A" & B.png';
+    w.renderPhotos([{id: 7, filename, filepath: "/store/uploads/S' #1/photo.png"}]);
+    const img = w.document.querySelector('.photo-item img');
+    assert.equal(img.alt, filename);
+    assert.equal(img.parentElement.dataset.preview, '/uploads/S%27%20%231/photo.png');
+    assert.equal(img.parentElement.hasAttribute('onclick'), false);
+    const table = w.document.createElement('div');
+    table.innerHTML = w.buildEdxTableHtml({elements: ['Fe'], spectra: [{values: ['<1> & <b>']}]});
+    assert.equal(table.querySelector('td:last-child').textContent, '<1> & <b>');
+    assert.equal(table.querySelector('b'), null);
+});
