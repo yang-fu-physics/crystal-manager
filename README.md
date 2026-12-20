@@ -107,6 +107,8 @@ Existing deployments: add all three `AI_CHAT_*` settings to `config.py` and rest
 python app.py
 ```
 
+The default bind address is now loopback. For production use `python app.py --production` behind HTTPS. Review [deployment and backups](docs/deployment.md) before upgrading a LAN installation.
+
 Visit http://127.0.0.1:5000 and log in with your password. Debug mode and automatic reloading are disabled by default.
 
 ## Project Structure

@@ -26,7 +26,7 @@ _backup_mutex = threading.Lock()
 def _backup_guard():
     """串行化线程和命令行进程对同一恢复链的更新。"""
     with _backup_mutex:
-        os.makedirs(config.BACKUP_FOLDER, exist_ok=True)
+        os.makedirs(config.BACKUP_FOLDER, mode=0o700, exist_ok=True)
         with open(os.path.join(config.BACKUP_FOLDER, ".backup.lock"), "a+b") as lock:
             if os.name == "nt":
                 import msvcrt
@@ -59,6 +59,7 @@ def _save_manifest(manifest):
     temporary = MANIFEST_PATH + ".tmp"
     with open(temporary, "w", encoding="utf-8") as stream:
         json.dump(manifest, stream, ensure_ascii=False, indent=2)
+    os.chmod(temporary, 0o600)
     os.replace(temporary, MANIFEST_PATH)
 
 
@@ -150,7 +151,7 @@ def _backup_files(destination, previous):
 
 def _write_full_backup():
     """调用者持有备份锁；同时为后续增量发布新的基线。"""
-    os.makedirs(config.FULL_BACKUP_FOLDER, exist_ok=True)
+    os.makedirs(config.FULL_BACKUP_FOLDER, mode=0o700, exist_ok=True)
     timestamp = config.get_local_now().strftime(TIMESTAMP_FMT)
     name = f"full_{timestamp}.zip"
     target = Path(config.FULL_BACKUP_FOLDER, name)
@@ -177,6 +178,7 @@ def _write_full_backup():
                 "format_version": 2, "kind": "full", "timestamp": timestamp, "files": files,
             }, ensure_ascii=False))
         _save_manifest({"format_version": 2, "base_full": name, "last_incremental": None, "files": files})
+        os.chmod(archive, 0o600)
         os.replace(archive, target)
     _prune_old_full_backups()
     logger.info("完整备份完成: %s（含所有数据库表及上传文件）", name)

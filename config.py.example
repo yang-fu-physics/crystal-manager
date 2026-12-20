@@ -53,6 +53,8 @@ AI_CHAT_MODEL = "gpt-4o"
 # ============================================================
 # 数据库 & 文件存储
 # ============================================================
+# 本机或同机反代使用回环地址。只有受控内网直连时才改为指定网卡地址。
+APP_HOST = "127.0.0.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE_PATH = os.path.join(BASE_DIR, "crystal_samples.db")
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
@@ -72,4 +74,4 @@ FULL_BACKUP_KEEP_COUNT = 10
 
 # 确保上传和备份目录存在
 for folder in [PHOTO_FOLDER, EDX_FOLDER, DATA_FOLDER, BACKUP_FOLDER, FULL_BACKUP_FOLDER]:
-    os.makedirs(folder, exist_ok=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)

@@ -107,6 +107,8 @@ AI_CHAT_MODEL = "gpt-4o"                        # 支持工具调用的聊天模
 python app.py
 ```
 
+升级后默认仅监听本机。生产环境在 HTTPS 反代后使用 `python app.py --production`。局域网直连升级前请阅读[部署与备份说明](docs/deployment.md)。
+
 访问 http://127.0.0.1:5000 ，输入密码登录。debug 模式和自动重载默认关闭。
 
 ## 项目结构
