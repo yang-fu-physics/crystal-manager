@@ -26,18 +26,23 @@ def test_write_key_only_queues_cards_for_logged_in_review(app, client, writer):
     assert response.cache_control.no_store and 'Set-Cookie' not in response.headers
     data = response.json
     assert data['state'] == 'pending' and not data['saved'] and data['count'] == 2
-    assert data['review_url'] == '/#review=' + data['conversation_id']
+    assert data['review_url'] == f"/#review={data['conversation_id']}&batch={data['batch_id']}"
     assert 'token' not in response.get_data(as_text=True)
     assert models.get_sample('H041') is None
     assert models.get_sample('H042')['sintering_duration'] is None
     another = external.post('/api/proposals', headers=writer, json={'operations': [CREATE]})
-    assert another.json['conversation_id'] != data['conversation_id']
+    assert another.json['conversation_id'] == data['conversation_id']
+    assert another.json['batch_id'] != data['batch_id']
+    assert another.json['review_url'] != data['review_url']
 
     path = '/api/chat/conversations/' + data['conversation_id']
     assert external.get(path, headers=writer).status_code == 403
     conversation = client.get(path).json
     assert conversation['title'].startswith('External API')
-    first, second = conversation['messages'][1:]
+    assert conversation['pending_count'] == 3
+    assert conversation['messages'][0]['id'] == data['batch_id']
+    assert conversation['messages'][3]['id'] == another.json['batch_id']
+    first, second = conversation['messages'][1:3]
     assert first['can_confirm'] and second['can_confirm']
     token = {'token': first['proposal']['token']}
     assert client.post('/api/chat/confirm', json=token, headers=writer).status_code == 403
@@ -124,3 +129,77 @@ def test_invalid_batch_leaves_no_partial_conversations(app, writer, monkeypatch)
     assert not chat_history.list_conversations()
     assert client.post('/api/proposals', headers=writer, json={'operations': [CREATE]}).status_code == 202
     assert client.get('/api/samples', headers=writer).json == []
+
+
+def test_review_batch_links_paging_and_expiration(client, writer, monkeypatch):
+    ordinary = client.post('/api/chat/conversations').json
+    ids = []
+    for index in range(12):
+        ops = [dict(CREATE, sample_id=f'S{index}-{n}') for n in range(10 if index == 1 else 1)]
+        batch = client.post('/api/proposals', json={'operations': ops}, headers=writer).json
+        ids.append(batch['batch_id'])
+    inbox = batch['conversation_id']
+    path = '/api/chat/conversations/' + inbox
+    models.init_db()
+    summary, normal = client.get('/api/chat/conversations').json
+    assert summary['id'] == inbox and summary['pending_count'] == 21
+    assert normal['id'] == ordinary['id']
+    assert client.get(path + '?batch=' + normal['id']).status_code == 404
+    assert client.get(path + '?batch=missing').status_code == 404
+    assert client.get('/api/chat/conversations/' + normal['id'] + '?batch=' + ids[0]).status_code == 400
+    page = client.get(path).json
+    assert page['batch_id'] == ids[-1] and page['newer'] is None
+    seen = []
+    while True:
+        headers = [m['id'] for m in page['messages'] if m['role'] == 'user']
+        seen.extend(reversed(headers))
+        if not page['older']:
+            break
+        page = client.get(path + '?batch=' + page['older']).json
+    assert seen == ids[::-1]
+    assert len(page['messages']) == 13
+    assert client.get(path + '?batch=' + page['newer']).json['batch_id'] == ids[6]
+    assert client.get(path + '?batch=' + ids[1]).json['messages'][-1]['proposal']['sample_id'] == 'S1-9'
+    token = page['messages'][1]['proposal']['token']
+    cancelled = client.post('/api/chat/cancel', json={'token': token})
+    assert cancelled.json['conversation_version']['pending_count'] == 20
+    assert client.post('/api/chat/confirm', json={'token': token}).status_code == 409
+    assert client.get(path + '?batch=' + ids[1]).json['messages'][-1]['can_confirm']
+    expiry = max(m['proposal_expires'] or 0 for m in client.get(path).json['messages'])
+    monkeypatch.setattr(chat_history.time, 'time', lambda: expiry + 1)
+    assert client.get('/api/chat/conversations').json[0]['pending_count'] == 0
+    assert not client.get(path).json['messages'][-1]['can_confirm']
+
+
+def test_review_queue_is_not_a_chat_and_cannot_be_deleted(client, writer):
+    queued = client.post('/api/proposals', headers=writer, json={'operations': [CREATE]}).json
+    path = '/api/chat/conversations/' + queued['conversation_id']
+    inbox = client.get(path).json
+    assert client.post('/api/chat', json={'conversation_id': inbox['id'], 'revision': inbox['revision'],
+                                         'message': 'ordinary chat'}).status_code == 409
+    assert client.delete(path, json={'revision': inbox['revision']}).status_code == 409
+    saved = client.post('/api/chat/confirm', json={'token': inbox['messages'][1]['proposal']['token']})
+    assert saved.json['conversation_version']['pending_count'] == 0
+    client.post('/api/proposals', headers=writer, json={'operations': [dict(CREATE, sample_id='S2')]})
+    undone = client.post('/api/chat/undo', json={'token': saved.json['undo_token']})
+    assert undone.json['conversation_version']['pending_count'] == 1
+    assert client.get(path).json['messages'][-1]['can_confirm']
+
+
+def test_concurrent_external_submissions_keep_both_batches(app, client, writer):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def submit(key):
+        with app.test_client() as external:
+            result = external.post('/api/proposals', headers=writer,
+                                   json={'operations': [dict(CREATE, sample_id=key)]})
+            assert result.status_code == 202
+            return result.json
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(submit, ['A', 'B'])
+    assert a['conversation_id'] == b['conversation_id'] and a['batch_id'] != b['batch_id']
+    inbox, = client.get('/api/chat/conversations').json
+    assert inbox['pending_count'] == 2
+    messages = client.get('/api/chat/conversations/' + inbox['id']).json['messages']
+    assert {m['proposal']['sample_id'] for m in messages if m['can_confirm']} == {'A', 'B'}

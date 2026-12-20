@@ -136,8 +136,9 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
   "state": "pending",
   "saved": false,
   "count": 3,
-  "conversation_id": "0123456789abcdef0123456789abcdef",
-  "review_url": "/#review=0123456789abcdef0123456789abcdef"
+  "conversation_id": "00000000000000000000000000000000",
+  "batch_id": "0123456789abcdef0123456789abcdef",
+  "review_url": "/#review=00000000000000000000000000000000&batch=0123456789abcdef0123456789abcdef"
 }
 ```
 向用户交付完整链接：`${CRYSTAL_MANAGER_URL}${review_url}`（**严禁附带令牌**），提醒 30 分钟内登录网页确认。

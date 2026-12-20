@@ -76,7 +76,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
 
 1. **载荷二选一**：`POST /api/proposals` 顶层键只能是 `{"operations": [...]}` **或** `{"family_note": {...}}`，禁止混发或附带多余顶层键。
 2. **样品批处理限制**：每批 **1–10 个不重复 `sample_id`**；校验原子生效（任一项无效整批拒绝，不建会话）；每项键严格为 `{"operation", "sample_id", "changes"}`，且 `update` 至少改变 1 个字段。
-3. **202 ≠ 已写入 & 30 分钟过期**：成功返回 `HTTP 202`（`state: "pending"`, `saved: false`, `review_url: "/#review=..."`）。每次提交新建独立 `External API · ...` 会话，不覆盖旧卡片，但所有待确认卡 **30 分钟后过期**。
+3. **202 ≠ 已写入 & 30 分钟过期**：成功返回 `HTTP 202`（`state: "pending"`, `saved: false`, `review_url: "/#review=..."`）。每次提交会在置顶的「外部 AI · 修改审核」中追加一批，保留完整 `review_url` 以定位该批次。新批次不覆盖旧卡片，但所有待确认卡 **30 分钟后过期**。
 4. **分类三态与上限**：
    - `family`：字符串 ≤ **120** 字符，`""` 清空，**`"unclassified"` 为保留值禁止写入**。
    - `dopants`：`null`（未知/未分类）、`[]`（明确未掺杂）、`["Te","S"]`（有效元素符号数组，服务端自动规范大小写/去重/排序）。
@@ -105,7 +105,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
    - 给出完整可点击审核链接 **`${CRYSTAL_MANAGER_URL}${review_url}`**（**严禁附带任何令牌**），提醒在 **30 分钟内**登录网页逐卡核对确认。
 4. **大批量整理节奏**：
    - 先只读扫描 `family=unclassified`，向用户提交「建议体系名 + 掺杂 + 样品分组表」统一命名；
-   - 确认后每次只提交 **1–2 批（每批 ≤ 10 个）**，等用户确认完再推下一批，避免 30 分钟过期或刷爆会话列表；
+   - 确认后每次只提交 **1–2 批（每批 ≤ 10 个）**，等用户确认完再推下一批，避免卡片积压过期；
    - 样品归类全部确认后，再逐个体系读取样品与 `GET /api/families/<name>`，提交研究记录提案。
    - 合并或重命名体系（需同步迁移研究记录与历史版本）请引导用户在网页 **「材料体系管理」** 完成。
 

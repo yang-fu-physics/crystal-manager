@@ -15,6 +15,15 @@
 .ai-chat-header p { color: var(--text-secondary); margin-top: 5px; overflow-wrap: anywhere; font-size: 13px; }
 .ai-chat-icon { border: 0; background: var(--bg-input); border-radius: 8px; color: var(--text-secondary); width: 36px; height: 36px; flex-shrink: 0; font: inherit; font-size: 26px; cursor: pointer; }
 .ai-chat-notice { padding: 10px 18px; background: #f2f0ff; color: #5b4bc4; font-size: 13px; }
+.ai-review #aiChatDelete, .ai-review #aiChatForm > :not(.ai-chat-compose-actions),
+.ai-review .ai-chat-compose-actions > :not(#aiChatReset), .ai-review #aiChatStatus:empty { display:none; }
+.ai-review .ai-chat-compose-actions { margin-top:0; }
+.ai-review .ai-chat-footer, .ai-review-pages { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.ai-review .ai-chat-footer { justify-content:space-between; }
+.ai-review .ai-chat-footer button { padding:6px 8px; font-size:13px; }
+.ai-review-batch { margin-bottom:22px; }
+.ai-review-batch > time { font-size:12px; color:var(--text-secondary); }
+.ai-review-batch > strong { display:block; margin:2px 0 10px; overflow-wrap:anywhere; }
 .ai-chat-sessions { padding: 10px 14px; border-bottom: 1px solid var(--border-color); flex-shrink: 0; }
 .ai-chat-sessions label { display: block; color: var(--text-secondary); font-size: 12px; margin-bottom: 5px; }
 .ai-chat-session-controls { display: flex; gap: 7px; }

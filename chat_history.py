@@ -1,6 +1,7 @@
 """Shared, authenticated chat history and persistent operation-card states."""
 
 import json
+from contextlib import closing
 from pathlib import Path
 import time
 import uuid
@@ -11,16 +12,53 @@ import config
 import models
 
 
+# Ordinary conversation IDs are UUID4. Reserve the nil UUID for the shared review queue.
+REVIEW_ID = '0' * 32
+PAGE_BATCHES = 5
+
+
+def review_summary(conn):
+    count = conn.execute(
+        "SELECT count(*) FROM chat_messages WHERE conversation_id=? AND state='pending' AND proposal_expires>?",
+        (REVIEW_ID, time.time())).fetchone()[0]
+    return {'external_review': True, 'pending_count': count}
+
+
 def list_conversations():
-    conn = models.get_db()
-    try:
-        return [dict(row) for row in conn.execute(
-            'SELECT * FROM chat_conversations ORDER BY updated_at DESC, rowid DESC')]
-    finally:
-        conn.close()
+    with closing(models.get_db()) as conn:
+        rows = [dict(row) for row in conn.execute(
+            'SELECT * FROM chat_conversations ORDER BY id=? DESC, updated_at DESC, rowid DESC', (REVIEW_ID,))]
+        if rows and rows[0]['id'] == REVIEW_ID:
+            rows[0].update(review_summary(conn))
+        return rows
 
 
-def get_conversation(conversation_id):
+def review_page(conn, conversation, batch):
+    # Each atomic submission inserts a user heading followed by its cards.
+    # Use heading IDs as stable cursors, keeping even ten-card batches intact.
+    headers = "SELECT rowid, id FROM chat_messages WHERE conversation_id=? AND role='user'"
+    args = [REVIEW_ID]
+    if batch is not None:
+        anchor = conn.execute(headers + ' AND id=?', (REVIEW_ID, batch)).fetchone()
+        if not anchor:
+            raise NotFound('审核批次不存在')
+        headers += ' AND rowid<=?'
+        args.append(anchor['rowid'])
+    rows = conn.execute(headers + ' ORDER BY rowid DESC LIMIT ?', (*args, PAGE_BATCHES + 1)).fetchall()
+    newer = conn.execute(
+        "SELECT rowid, id FROM chat_messages WHERE conversation_id=? AND role='user' AND rowid>? "
+        "ORDER BY rowid LIMIT ?", (REVIEW_ID, rows[0]['rowid'], PAGE_BATCHES)).fetchall()
+    conversation.update(review_summary(conn), older=rows[-1]['id'] if len(rows) > PAGE_BATCHES else None,
+                        newer=newer[-1]['id'] if newer else None, batch_id=rows[0]['id'])
+    query = 'SELECT * FROM chat_messages WHERE conversation_id=? AND rowid>=?'
+    bounds = [REVIEW_ID, rows[:PAGE_BATCHES][-1]['rowid']]
+    if newer:
+        query += ' AND rowid<?'
+        bounds.append(newer[0]['rowid'])
+    return [dict(row) for row in conn.execute(query + ' ORDER BY rowid', bounds)]
+
+
+def get_conversation(conversation_id, *, batch=None):
     conn = models.get_db()
     try:
         conn.execute('BEGIN')
@@ -28,17 +66,23 @@ def get_conversation(conversation_id):
         if row is None:
             raise NotFound('会话不存在')
         conversation = dict(row)
-        messages = [dict(row) for row in conn.execute(
-            'SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY rowid', (conversation_id,))]
-        by_id = {message['id']: message for message in messages}
+        if conversation_id == REVIEW_ID:
+            messages = review_page(conn, conversation, batch)
+        else:
+            if batch is not None:
+                raise BadRequest('普通会话没有审核批次')
+            messages = [dict(row) for row in conn.execute(
+                'SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY rowid', (conversation_id,))]
         for message in messages:
             message['images'] = []
-        for image in conn.execute(
-                'SELECT i.* FROM chat_images i JOIN chat_messages m ON m.id = i.message_id '
-                'WHERE m.conversation_id = ? ORDER BY i.rowid', (conversation_id,)):
-            by_id[image['message_id']]['images'].append({
-                'id': image['id'], 'filename': image['filename'], 'url': '/api/chat/images/' + image['id'],
-            })
+        if conversation_id != REVIEW_ID:
+            by_id = {message['id']: message for message in messages}
+            for image in conn.execute(
+                    'SELECT i.* FROM chat_images i JOIN chat_messages m ON m.id = i.message_id '
+                    'WHERE m.conversation_id = ? ORDER BY i.rowid', (conversation_id,)):
+                by_id[image['message_id']]['images'].append({
+                    'id': image['id'], 'filename': image['filename'], 'url': '/api/chat/images/' + image['id'],
+                })
     finally:
         conn.close()
     now = time.time()
@@ -64,6 +108,8 @@ def create_conversation():
 
 
 def delete_conversation(conversation_id, revision):
+    if conversation_id == REVIEW_ID:
+        raise Conflict('外部审核会话不可删除')
     conn = models.get_db()
     try:
         conn.execute('BEGIN IMMEDIATE')
@@ -128,14 +174,11 @@ def model_messages(conversation, content):
     return list(reversed(history))
 
 
-def append_turn(conversation, content, result, images=(), *, new_conversation=False):
+def append_turn(conversation, content, result, images=()):
     conn = models.get_db()
     now = config.get_local_now().isoformat()
     try:
         conn.execute('BEGIN IMMEDIATE')
-        if new_conversation:
-            conn.execute('INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (?, ?, ?)',
-                         (conversation['id'], now, now))
         updated = conn.execute(
             "UPDATE chat_conversations SET revision = revision + 1, updated_at = ?, "
             "title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ? AND revision = ?",
@@ -144,24 +187,39 @@ def append_turn(conversation, content, result, images=(), *, new_conversation=Fa
             raise Conflict('会话已在其他页面更新，请重新加载后继续')
         conn.execute("UPDATE chat_messages SET state = 'superseded' WHERE conversation_id = ? AND state = 'pending'",
                      (conversation['id'],))
-        message_id = uuid.uuid4().hex
-        conn.execute('INSERT INTO chat_messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
-                     (message_id, conversation['id'], 'user', content, now))
-        conn.executemany('INSERT INTO chat_images (id, message_id, filename) VALUES (?, ?, ?)',
-                         [(image['id'], message_id, image['filename']) for image in images])
-        for index, proposal in enumerate(result['proposals'] or [None]):
-            conn.execute(
-                'INSERT INTO chat_messages (id, conversation_id, role, content, proposal, proposal_token, proposal_expires, state, created_at) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (uuid.uuid4().hex, conversation['id'], 'assistant', result['reply'] if index == 0 else '',
-                 json.dumps(proposal, ensure_ascii=False) if proposal is not None else None,
-                 proposal['token'] if proposal is not None else None,
-                 time.time() + 1800 if proposal is not None else None,
-                 'pending' if proposal is not None else 'complete', now))
+        _insert_turn(conn, conversation['id'], content, result, images, now)
         conn.commit()
     finally:
         conn.close()
     return get_conversation(conversation['id'])
+
+
+def append_review(title, proposals):
+    now = config.get_local_now().isoformat()
+    with models.transaction() as conn:
+        conn.execute(
+            "INSERT INTO chat_conversations (id, title, created_at, updated_at, revision) VALUES (?, ?, ?, ?, 1) "
+            "ON CONFLICT(id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at",
+            (REVIEW_ID, 'External API · 修改审核', now, now))
+        return _insert_turn(conn, REVIEW_ID, title, {'reply': '', 'proposals': proposals}, (), now)
+
+
+def _insert_turn(conn, conversation_id, content, result, images, now):
+    message_id = uuid.uuid4().hex
+    conn.execute('INSERT INTO chat_messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+                 (message_id, conversation_id, 'user', content, now))
+    conn.executemany('INSERT INTO chat_images (id, message_id, filename) VALUES (?, ?, ?)',
+                     [(image['id'], message_id, image['filename']) for image in images])
+    for index, proposal in enumerate(result['proposals'] or [None]):
+        conn.execute(
+            'INSERT INTO chat_messages (id, conversation_id, role, content, proposal, proposal_token, proposal_expires, state, created_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (uuid.uuid4().hex, conversation_id, 'assistant', result['reply'] if index == 0 else '',
+             json.dumps(proposal, ensure_ascii=False) if proposal is not None else None,
+             proposal['token'] if proposal is not None else None,
+             time.time() + 1800 if proposal is not None else None,
+             'pending' if proposal is not None else 'complete', now))
+    return message_id
 
 
 def get_action(token, undo=False):
@@ -193,7 +251,10 @@ def transition(message, expected, state, *, undo_token=None, outcome='', conn=No
                      (updated_at, message['conversation_id']))
         revision = conn.execute('SELECT revision FROM chat_conversations WHERE id = ?',
                                 (message['conversation_id'],)).fetchone()['revision']
-        return {'revision': revision, 'updated_at': updated_at}
+        version = {'revision': revision, 'updated_at': updated_at}
+        if message['conversation_id'] == REVIEW_ID:
+            version.update(review_summary(conn))
+        return version
 
 
 def record_outcome(message, state, outcome):
