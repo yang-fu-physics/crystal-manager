@@ -1,9 +1,13 @@
 """Append-only family journals. The latest snapshot is also the current document."""
 from contextlib import closing
 import hashlib
+import re
+from io import BytesIO
+
+from PIL import Image, ImageOps
 from difflib import unified_diff
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
 
 import config
@@ -11,6 +15,51 @@ import models
 
 api = Blueprint('families', __name__)
 LIMIT = 100_000
+IMAGE_REF = re.compile(r'/api/family-note/images/([0-9a-f]{32})(?![0-9a-f])')
+MAX_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+def uploaded_images():
+    content = request.form.get('content')
+    validate(content)
+    refs = set(IMAGE_REF.findall(content))
+    files = list(request.files.items(multi=True))
+    if not files or len(files) > 8:
+        raise BadRequest('请一次保存 1 至 8 张新图片')
+    images = {}
+    for key, file in files:
+        if key not in refs or key in images:
+            raise BadRequest('图片引用无效或重复')
+        raw = file.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise BadRequest('单张图片不能超过 12 MB')
+        try:
+            with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'WEBP')) as image:
+                if image.width * image.height > 12_000_000 or getattr(image, 'is_animated', False):
+                    raise BadRequest('仅支持不超过 1200 万像素的静态图片')
+                fmt = 'JPEG' if image.format == 'JPEG' else 'PNG'
+                rendered = ImageOps.exif_transpose(image).convert('RGB' if fmt == 'JPEG' else 'RGBA')
+                rendered.info.clear()
+                output = BytesIO()
+                rendered.save(output, format=fmt, quality=95)
+        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+            raise BadRequest('请上传有效的 PNG、JPEG 或 WebP 图片') from exc
+        if output.tell() > MAX_IMAGE_BYTES:
+            raise BadRequest('转换后单张图片不能超过 12 MB')
+        images[key] = ('image/' + fmt.lower(), output.getvalue())
+    return content, images
+
+
+@api.get('/api/family-note/images/<image_id>')
+def image(image_id):
+    with closing(models.get_db()) as conn:
+        row = conn.execute('SELECT mime, data FROM family_images WHERE id=?', (image_id,)).fetchone()
+    if row is None:
+        raise NotFound('图片不存在')
+    return Response(row['data'], mimetype=row['mime'], headers={
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+    })
 
 
 def validate(content):
@@ -35,6 +84,9 @@ def digest(name, revision):
 
 def snapshot(conn, name, content, source, summary):
     validate(content)
+    for key in set(IMAGE_REF.findall(content)):
+        if not conn.execute('SELECT 1 FROM family_images WHERE id=? AND family=?', (key, name)).fetchone():
+            raise BadRequest('图片不属于当前研究记录或已失效')
     conn.execute('INSERT INTO family_versions(family,origin,content,source,summary,created_at) '
                  'VALUES(?,?,?,?,?,?)', (name, name, content, source, summary, config.get_local_now().isoformat()))
     return get(conn, name)
@@ -73,6 +125,7 @@ def rename(conn, source, target, data):
         old = get(conn, source)['content']
         base = get(conn, target)['content'] if target in ids else ''
         conn.execute('UPDATE family_versions SET family=? WHERE family=?', (target, source))
+        conn.execute('UPDATE family_images SET family=? WHERE family=?', (target, source))
         if target in known:
             combined = f'{base}\n\n---\n\n## 合并自 {source}\n\n{old}' if base and old else base or old
             snapshot(conn, target, combined, 'merge', source)
@@ -139,6 +192,10 @@ def history():
 @api.route('/api/family-note', methods=['PUT', 'DELETE'])
 def write():
     name = models.family_name(request.args.get('name'))
+    # Decode before taking SQLite's write lock. The revision check and both inserts are atomic.
+    upload = request.method == 'PUT' and request.mimetype == 'multipart/form-data'
+    if upload:
+        content, images = uploaded_images()
     with models.transaction() as conn:
         current = get(conn, name)
         if request.if_match.star_tag or not request.if_match.contains_weak(current['version']):
@@ -146,8 +203,16 @@ def write():
         if request.method == 'DELETE':
             if conn.execute('SELECT 1 FROM samples WHERE family=?', (name,)).fetchone():
                 raise Conflict('仅可删除没有样品的体系记录')
+            conn.execute('DELETE FROM family_images WHERE family=?', (name,))
             conn.execute('DELETE FROM family_versions WHERE family=?', (name,))
             return '', 204
+        if upload:
+            for key, (mime, data) in images.items():
+                if conn.execute('SELECT 1 FROM family_images WHERE id=?', (key,)).fetchone():
+                    raise Conflict('图片已存在，请重新打开记录')
+                conn.execute('INSERT INTO family_images(id,family,mime,data) VALUES(?,?,?,?)',
+                             (key, name, mime, data))
+            return response(save(conn, current, content, 'manual'))
         data = request.get_json()
         if not isinstance(data, dict):
             raise BadRequest('无效的研究记录')

@@ -45,6 +45,7 @@
 .journal-md blockquote { padding:6px 17px; background:#f6f5ff; border-left:3px solid #a79ef0; }
 .journal-md pre, .journal-md .math, .journal-table { overflow:auto; }
 .journal-md pre { padding:12px; background:var(--bg-primary); }
+.journal-md .journal-image { max-width:100%; height:auto; border-radius:6px; vertical-align:middle; }
 .journal-md table { width:100%; min-width:0; border-collapse:collapse; font-size:15px; }
 .journal-md th, .journal-md td { text-align:left; border:1px solid #e6e7ef; padding:8px; }
 .journal-md th { background:var(--bg-input); }

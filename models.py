@@ -77,6 +77,14 @@ has_pdf INTEGER DEFAULT 0,
         );
         CREATE INDEX IF NOT EXISTS family_history ON family_versions (family, id);
 
+        CREATE TABLE IF NOT EXISTS family_images (
+            id TEXT PRIMARY KEY,
+            family TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            data BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS journal_images_by_family ON family_images (family);
+
         CREATE TABLE IF NOT EXISTS photos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             sample_id TEXT NOT NULL,

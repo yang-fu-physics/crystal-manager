@@ -425,3 +425,17 @@ def test_family_versions_survive_incremental_restore(backup_store, client):
     destination = backup_store / 'restored.db'
     backup.restore_backup(archive.name, backup_store / 'files', destination)
     assert [r[3] for r in rows(destination, 'family_versions')] == ['first', 'second']
+
+def test_independent_journal_image_survives_incremental_restore(backup_store, client, monkeypatch):
+    from test_journal_images import CONTENT, PATH, upload as save_image
+
+    models.create_sample({'id': 'sample', 'family': 'A'})
+    backup.run_full_backup()
+    assert save_image(client).status_code == 200
+    expected = client.get(PATH).data
+    archive = Path(backup.run_backup())
+    destination = backup_store / 'restored.db'
+    backup.restore_backup(archive.name, backup_store / 'files', destination)
+    monkeypatch.setattr(test_config, 'DATABASE_PATH', str(destination))
+    assert client.get('/api/family-note?name=A').json['content'] == CONTENT
+    assert client.get(PATH).data == expected

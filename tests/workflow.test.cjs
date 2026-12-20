@@ -493,6 +493,70 @@ test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t
     assert.equal(el('#journalBack').hidden, false);
 });
 
+test('journal paste, file selection, preview, save retry and cancel keep images separate', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const revoked = [];
+    let previews = 0, saves = 0;
+    w.URL.createObjectURL = () => 'blob:preview-' + ++previews;
+    w.URL.revokeObjectURL = url => revoked.push(url);
+    const doc = {family: 'A', content: '![external](https://example.test/test.png)', version: '1'};
+    const rows = [{id: 'S', family: 'A', is_successful: 2, dopants: []}];
+    w.fetch = async (url, options) => {
+        if (options?.method === 'PUT') {
+            saves++;
+            assert.equal(options.headers['If-Match'], '"1"');
+            assert.ok(options.body instanceof w.FormData);
+            const entries = [...options.body.entries()];
+            assert.equal(entries.length, 3);
+            assert.equal(entries[0][0], 'content');
+            assert.equal(entries[1][1].type, 'image/png');
+            if (saves === 1) return {ok: false, status: 409, json: async () => ({error: 'changed'})};
+            doc.content = entries[0][1];
+        }
+        return {ok: true, json: async () => url.startsWith('/api/family-note') ? doc : rows};
+    };
+    await w.editor.loadSampleList();
+    el('#family').value = 'A';
+    el('#sampleJournal').click();
+    await flush();
+    assert.equal(el('#journal img'), null);
+    el('#journal .btn-primary').click();
+    const input = el('#journalText');
+    const image = new w.File(['image'], 'drawing.png', {type: 'image/png'});
+    const paste = () => {
+        const event = new w.Event('paste', {cancelable: true});
+        Object.defineProperty(event, 'clipboardData', {value: {files: [image]}});
+        el('#journalText').dispatchEvent(event);
+        assert.ok(event.defaultPrevented);
+    };
+    input.setSelectionRange(0, 0);
+    paste();
+    assert.match(input.value, /^!\[图片说明\]\(\/api\/family-note\/images\/[a-f0-9]{32}\)/);
+    const picker = el('#journal input[type=file]');
+    Object.defineProperty(picker, 'files', {value: [image]});
+    picker.dispatchEvent(new w.Event('change'));
+    el('#journal [data-mode=split]').click();
+    assert.equal(el('#journal article img').getAttribute('src'), 'blob:preview-1');
+    assert.equal(w.document.querySelectorAll('#journal article img').length, 2);
+    assert.equal(saves, 0);
+    await el('#journal .btn-primary').onclick();
+    assert.equal(el('#journalText'), input);
+    assert.equal(revoked.length, 0);
+    await el('#journal .btn-primary').onclick();
+    assert.equal(saves, 2);
+    assert.equal(revoked.length, 2);
+    assert.match(el('#journal article img').getAttribute('src'), /^\/api\/family-note\/images\//);
+    assert.equal(w.document.querySelectorAll('#journal article img').length, 2);
+    el('#journal .btn-primary').click();
+    paste();
+    w.confirm = () => true;
+    el('#journal .journal-head button').click();
+    assert.equal(revoked.length, 3);
+    assert.equal(saves, 2);
+});
+
 test('cancel opening a journal during sample save keeps the new version', async t => {
     const w = await openEditor(t);
     const writes = [], requests = [];

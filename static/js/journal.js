@@ -1,4 +1,7 @@
 translations.zh.journal = {
+    insertImage: '插入图片', imageAlt: '图片说明', imageHint: '可粘贴图片，保存后上传',
+    imageLimit: '每次最多新增 8 张静态 PNG、JPEG 或 WebP 图片，每张不超过 12 MB、1200 万像素',
+    imageError: '研究记录图片无效或不可用，请检查格式和大小',
     card: {saved: '研究记录已保存，30 分钟内可撤销。', undone: '已撤销，历史版本已保留。',
         uncertain: '请重新打开研究记录核对保存状态。', undoUncertain: '请重新打开研究记录核对撤销状态。'},
     create: '新建研究记录', replace: '局部替换', append: '追加研究记录', rewrite: '替换全文', undo: '确认撤销「{0}」的研究记录修改？',
@@ -20,6 +23,9 @@ translations.zh.journal = {
     tooLong: '研究记录最多 100,000 字符', version: '版本', modified: '草稿未保存'
 };
 translations.en.journal = {
+    insertImage: 'Insert image', imageAlt: 'Image caption', imageHint: 'Paste images here. Upload on save.',
+    imageLimit: 'Add up to 8 still PNG, JPEG or WebP images per save, up to 12 MB and 12 MP each',
+    imageError: 'Journal image unavailable. Check the format and size.',
     card: {saved: 'Journal saved. Undo is available for 30 minutes.', undone: 'Save undone. Version history preserved.',
         uncertain: 'Reopen the journal to verify the save.', undoUncertain: 'Reopen the journal to verify the undo.'},
     create: 'Create journal', replace: 'Replace excerpt', append: 'Append to journal', rewrite: 'Replace journal',
@@ -65,6 +71,14 @@ const journal = (() => {
     let doc = null, draft = null, saving = false, sampleEdits = 0;
     let lastFamily = '', lastTop = 0, tab = 'source', renderedCatalog;
     const expanded = new Set();
+    const images = new Map();
+    const journalMarkdown = Object.create(safeMarkdown);
+    journalMarkdown.validateLink = url => journalImagePath.test(url) || safeMarkdown.validateLink(url);
+
+    function clearImages() {
+        for (const {url} of images.values()) URL.revokeObjectURL(url);
+        images.clear();
+    }
 
     function button(text, click, className = 'btn-outline') {
         const el = document.createElement('button');
@@ -99,6 +113,7 @@ const journal = (() => {
         if (!doc) return;
         lastFamily = doc.family;
         lastTop = panel.scrollTop;
+        clearImages();
         doc = draft = null;
         page.hidden = true;
         page.replaceChildren();
@@ -108,6 +123,7 @@ const journal = (() => {
     }
 
     function errorMessage(message) {
+        if (message.includes('图片')) return currentLang === 'zh' ? message : j('imageError');
         if (message.includes('100,000')) return j('tooLong');
         if (message.includes('不存在') || message.includes('未找到')) return j('missingFamily');
         return currentLang === 'zh' ? message : j('failed');
@@ -187,6 +203,7 @@ const journal = (() => {
             sampleForm.style.display = emptyState.style.display = 'none';
             page.hidden = false;
             back.hidden = true;
+            clearImages();
             doc = next;
             draft = null;
             if (familyFilter !== name) {
@@ -278,7 +295,7 @@ const journal = (() => {
     }
 
     function markdown(el, content) {
-        el.innerHTML = safeMarkdown.render(content);
+        el.innerHTML = journalMarkdown.render(content, {journalImages: images});
         for (const li of el.querySelectorAll('li')) {
             const node = (li.querySelector(':scope > p:first-child') || li).firstChild;
             if (node?.nodeType !== Node.TEXT_NODE || !/^\[[ xX]\] /.test(node.data)) continue;
@@ -323,10 +340,21 @@ const journal = (() => {
         const input = byId('journalText');
         if (input) input.readOnly = true;
         try {
-            const next = await request(url(doc.family), {method: 'PUT',
-                headers: {'Content-Type': 'application/json', 'If-Match': '"' + doc.version + '"'},
-                body: JSON.stringify(data)}, 'restore' in data ? 'historyConflict' : 'conflict');
+            const headers = {'If-Match': '"' + doc.version + '"'};
+            let body;
+            const added = [...images].filter(([id]) => data.content?.includes('/api/family-note/images/' + id));
+            if (added.length) {
+                body = new FormData();
+                body.append('content', data.content);
+                for (const [id, {file}] of added) body.append(id, file, id);
+            } else {
+                headers['Content-Type'] = 'application/json';
+                body = JSON.stringify(data);
+            }
+            const next = await request(url(doc.family), {method: 'PUT', headers, body},
+                'restore' in data ? 'historyConflict' : 'conflict');
             if (drawer.open) drawer.close();
+            clearImages();
             doc = next;
             draft = null;
             render();
@@ -346,6 +374,7 @@ const journal = (() => {
         if (draft !== null) {
             const cancel = button(t('exportSelection.cancel'), () => {
                 if (!canLeave()) return;
+                clearImages();
                 draft = null;
                 render();
             });
@@ -378,7 +407,49 @@ const journal = (() => {
                 b.dataset.mode = mode;
                 tabs.append(b);
             }
-            tabs.append(j('hint'));
+            const picker = document.createElement('input');
+            picker.type = 'file';
+            picker.multiple = true;
+            picker.accept = 'image/png,image/jpeg,image/webp';
+            picker.hidden = true;
+            const add = button(j('insertImage'), () => picker.click(), 'journal-chip');
+            add.title = j('imageLimit');
+            tabs.append(add, picker, j('imageHint'));
+            input.placeholder = j('hint');
+            function insert(files) {
+                if (saving || !files.length) return;
+                const retained = [...images.keys()].filter(id => input.value.includes('/api/family-note/images/' + id));
+                if (files.length + retained.length > 8 || files.some(f =>
+                    !picker.accept.split(',').includes(f.type) || f.size > 12 * 1024 * 1024)) {
+                    showToast(j('imageLimit'), 'warning');
+                    return;
+                }
+                for (const [id, image] of images) {
+                    if (!retained.includes(id)) {
+                        URL.revokeObjectURL(image.url);
+                        images.delete(id);
+                    }
+                }
+                const refs = files.map(file => {
+                    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                        n => n.toString(16).padStart(2, '0')).join('');
+                    images.set(id, {file, url: URL.createObjectURL(file)});
+                    return `![${j('imageAlt')}](/api/family-note/images/${id})`;
+                });
+                input.setRangeText(refs.join('\n\n'), input.selectionStart, input.selectionEnd, 'end');
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+                if (!input.hidden) input.focus();
+            }
+            picker.onchange = () => {
+                insert([...picker.files]);
+                picker.value = '';
+            };
+            input.onpaste = event => {
+                const files = [...event.clipboardData.files].filter(f => f.type.startsWith('image/'));
+                if (!files.length) return;
+                event.preventDefault();
+                insert(files);
+            };
             input.oninput = () => {
                 // A pending navigation was confirmed for the previous draft only.
                 selectionRequest++;
