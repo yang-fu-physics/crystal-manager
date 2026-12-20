@@ -205,7 +205,7 @@ def ms_disconnect():
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', server_time=config.get_local_now().isoformat(timespec='milliseconds'))
 
 
 # ============================================================
@@ -584,7 +584,7 @@ def confirm_sample_chat():
         if creating:
             result = models.create_sample(values, conn=conn)
         else:
-            result = models.update_sample(proposal['sample_id'], {**ai_chat.sample_record(current), **values},
+            result = models.update_sample(proposal['sample_id'], {**ai_chat.stored_record(current), **values},
                                           expected_sample=current, conn=conn)
         result['undo_token'] = ai_chat.undo_token(current, result, conversation_id)
         result['conversation_version'] = chat_history.transition(

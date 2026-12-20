@@ -351,11 +351,15 @@ def sync_growing_tasks(db_module):
 
     with closing(db_module.get_db()) as conn:
         tasks = conn.execute(
-            """SELECT s.id, t.task_id FROM samples s JOIN todo_tasks t ON t.sample_id=s.id
-               WHERE s.is_successful=3""").fetchall()
+            """SELECT s.id, t.task_id, s.is_successful, s.sintering_start, s.sintering_duration
+               FROM samples s JOIN todo_tasks t ON t.sample_id=s.id
+               WHERE s.is_successful IN (2,3)""").fetchall()
 
     headers = {"Authorization": f"Bearer {token}"}
-    for sample_id, task_id in tasks:
+    for sample_id, task_id, status, start, duration in tasks:
+        phase = db_module.sintering_status(start, duration, config.get_local_now())
+        if (status if phase is None else phase) != 3:
+            continue
         try:
             resp = http_requests.get(
                 f"{GRAPH_BASE}/me/todo/lists/{list_id}/tasks/{task_id}", headers=headers, timeout=10)
@@ -368,9 +372,10 @@ def sync_growing_tasks(db_module):
         # 网络请求期间不持有数据库写锁，写回前再次确认任务仍属于这个样品。
         with db_module.transaction() as conn:
             updated = conn.execute(
-                """UPDATE samples SET is_successful=4 WHERE id=? AND is_successful=3
+                """UPDATE samples SET is_successful=4 WHERE id=? AND is_successful=?
+                   AND sintering_start IS ? AND sintering_duration IS ?
                    AND EXISTS (SELECT 1 FROM todo_tasks WHERE sample_id=? AND task_id=?)""",
-                (sample_id, sample_id, task_id))
+                (sample_id, status, start, duration, sample_id, task_id))
             if updated.rowcount:
                 newly_completed.append(sample_id)
     return newly_completed

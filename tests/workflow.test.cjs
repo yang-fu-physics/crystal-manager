@@ -11,6 +11,7 @@ async function openEditor(t) {
     const w = dom.window;
     t.after(() => w.close());
     await new Promise(resolve => w.addEventListener('load', resolve));
+    w.document.querySelector('meta[name=server-time]').content = '2026-01-01T12:00:00';
     w.updateChatContext = () => {};
     w.updateChatLanguage = () => {};
     w.matchMedia = () => ({matches: false, addEventListener() {}});
@@ -435,6 +436,33 @@ test('filter triggers toggle and keep stable family and element ordering', async
         }
         rows.reverse();
     }
+});
+
+test('sintering preview follows the server clock and respects manual conclusions', async t => {
+    const w = await openEditor(t);
+    const get = id => w.document.getElementById(id);
+    w.editor.bindEvents();
+    get('togglePending').click();
+    get('btnNow').click();
+    assert.equal(get('sinteringStart').value, '2026-01-01T12:00');
+    const set = (id, value) => {
+        get(id).value = value;
+        get(id).dispatchEvent(new w.Event('input', {bubbles: true}));
+    };
+    const active = id => assert.ok(get(id).classList.contains('active'), id);
+    set('sinteringDuration', '1.5');
+    active('toggleGrowing');
+    set('sinteringStart', '2026-01-01T09:00');
+    active('toggleDone');
+    set('sinteringStart', '2026-01-01T13:00');
+    active('togglePending');
+    const now = w.Date.now();
+    w.Date.now = () => now + 3600000;
+    w.refreshSintering();
+    active('toggleGrowing');
+    get('toggleSuccess').click();
+    set('sinteringDuration', '0');
+    active('toggleSuccess');
 });
 
 test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t => {
