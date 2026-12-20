@@ -493,6 +493,70 @@ test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t
     assert.equal(el('#journalBack').hidden, false);
 });
 
+test('split view follows source blocks in either direction and remembers the toggle', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const frame = () => new Promise(resolve => w.requestAnimationFrame(resolve));
+    const content = '# First\n\n| Column |\n|---|\n| row |\n\n## End';
+    w.fetch = async url => ({ok: true, json: async () =>
+        url.startsWith('/api/family-note') ? {family: 'A', content, version: 'a'} : []});
+    el('#family').value = 'A';
+    el('#sampleJournal').click();
+    await new Promise(resolve => setImmediate(resolve));
+    el('#journal .btn-primary').click();
+    const input = el('#journalText'), preview = el('.journal-workspace article');
+    const toggle = el('#journalScrollSync');
+    assert.ok(toggle.hidden);
+    const rect = w.HTMLElement.prototype.getBoundingClientRect;
+    w.HTMLElement.prototype.getBoundingClientRect = function() {
+        if (this.matches('.journal-measure span')) {
+            return {top: [0, 120, 240, 390][Array.from(this.parentNode.children).indexOf(this)]};
+        }
+        if (this.dataset.sourceLine) {
+            return {top: ({0: 0, 2: 50, 4: 100, 6: 700})[this.dataset.sourceLine] - preview.scrollTop};
+        }
+        return rect.call(this);
+    };
+    Object.defineProperty(input, 'clientHeight', {value: 100});
+    Object.defineProperty(input, 'scrollHeight', {value: 600});
+    Object.defineProperty(preview, 'scrollHeight', {value: 800});
+    el('#journal [data-mode=split]').click();
+    assert.equal(toggle.hidden, false);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(el('.journal-workspace tbody tr').dataset.sourceLine, '4');
+    for (const [key, top] of [['PageDown', 90], ['PageUp', 0]]) {
+        const e = new w.KeyboardEvent('keydown', {key, cancelable: true});
+        input.dispatchEvent(e);
+        assert.ok(e.defaultPrevented);
+        assert.equal(input.scrollTop, top);
+    }
+    async function move(pane, y) {
+        pane.scrollTop = y;
+        pane.dispatchEvent(new w.Event('scroll'));
+        await frame();
+    }
+    await move(input, 240);
+    assert.equal(preview.scrollTop, 100);
+    await move(preview, 400);
+    assert.equal(input.scrollTop, 315);
+    await move(input, 500);
+    assert.equal(preview.scrollTop, 800);
+    toggle.click();
+    await move(preview, 0);
+    assert.equal(input.scrollTop, 500);
+    assert.equal(w.localStorage.getItem('journalScrollSync'), 'off');
+    el('#journal [data-mode=preview]').click();
+    assert.ok(toggle.hidden);
+    el('#journal [data-mode=split]').click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    toggle.click();
+    await frame();
+    assert.equal(preview.scrollTop, 800);
+    assert.equal(input.value, content);
+    assert.equal(el('#journal .btn-primary').disabled, true);
+    assert.equal(el('.journal-measure'), null);
+});
+
 test('journal paste, file selection, preview, save retry and cancel keep images separate', async t => {
     const w = await openEditor(t);
     const el = s => w.document.querySelector(s);

@@ -1,4 +1,5 @@
 translations.zh.journal = {
+    scrollSync: '同步滚动',
     insertImage: '插入图片', imageAlt: '图片说明', imageHint: '可粘贴图片，保存后上传',
     imageLimit: '每次最多新增 8 张静态 PNG、JPEG 或 WebP 图片，每张不超过 12 MB、1200 万像素',
     imageError: '研究记录图片无效或不可用，请检查格式和大小',
@@ -23,6 +24,7 @@ translations.zh.journal = {
     tooLong: '研究记录最多 100,000 字符', version: '版本', modified: '草稿未保存'
 };
 translations.en.journal = {
+    scrollSync: 'Sync scrolling',
     insertImage: 'Insert image', imageAlt: 'Image caption', imageHint: 'Paste images here. Upload on save.',
     imageLimit: 'Add up to 8 still PNG, JPEG or WebP images per save, up to 12 MB and 12 MP each',
     imageError: 'Journal image unavailable. Check the format and size.',
@@ -70,6 +72,7 @@ const journal = (() => {
     const mobile = window.matchMedia('(max-width: 768px)');
     let doc = null, draft = null, saving = false, sampleEdits = 0;
     let lastFamily = '', lastTop = 0, tab = 'source', renderedCatalog;
+    let linked = localStorage.getItem('journalScrollSync') !== 'off';
     const expanded = new Set();
     const images = new Map();
     const journalMarkdown = Object.create(safeMarkdown);
@@ -294,8 +297,17 @@ const journal = (() => {
         box.append(filters);
     }
 
-    function markdown(el, content) {
-        el.innerHTML = journalMarkdown.render(content, {journalImages: images});
+    function markdown(el, content, markLines = false) {
+        const env = {journalImages: images};
+        const tokens = journalMarkdown.parse(content, env);
+        if (markLines) {
+            for (const token of tokens) {
+                if (token.map && !token.hidden && token.nesting === 1) {
+                    token.attrSet('data-source-line', String(token.map[0]));
+                }
+            }
+        }
+        el.innerHTML = journalMarkdown.renderer.render(tokens, journalMarkdown.options, env);
         for (const li of el.querySelectorAll('li')) {
             const node = (li.querySelector(':scope > p:first-child') || li).firstChild;
             if (node?.nodeType !== Node.TEXT_NODE || !/^\[[ xX]\] /.test(node.data)) continue;
@@ -331,6 +343,95 @@ const journal = (() => {
             table.replaceWith(wrap);
             wrap.append(table);
         }
+    }
+
+    // Measure wrapped source lines with the same font, padding and available width as the textarea.
+    function scrollAnchors(input, preview) {
+        const sourceMax = input.scrollHeight - input.clientHeight;
+        const previewMax = preview.scrollHeight - preview.clientHeight;
+        const points = [[0, 0]];
+        if (sourceMax <= 0 || previewMax <= 0) return points;
+        const mirror = document.createElement('div');
+        mirror.className = 'journal-measure';
+        mirror.style.width = input.clientWidth + 'px';
+        const style = getComputedStyle(input);
+        mirror.style.fontSize = style.fontSize;
+        mirror.style.lineHeight = style.lineHeight;
+        const lines = input.value.split('\n');
+        const marks = [];
+        let next = 0;
+        for (const block of preview.querySelectorAll('[data-source-line]')) {
+            const line = Number(block.dataset.sourceLine);
+            if (line < next) continue;
+            if (line > next) mirror.append(lines.slice(next, line).join('\n') + '\n');
+            const marker = document.createElement('span');
+            mirror.append(marker, lines[line], '\n');
+            marks.push([marker, block]);
+            next = line + 1;
+        }
+        input.parentNode.append(mirror);
+        const top = mirror.getBoundingClientRect().top;
+        const offset = preview.scrollTop - preview.getBoundingClientRect().top;
+        for (const [marker, block] of marks) {
+            const x = marker.getBoundingClientRect().top - top;
+            const y = block.getBoundingClientRect().top + offset;
+            const last = points[points.length - 1];
+            if (x > last[0] && y > last[1] && x < sourceMax && y < previewMax) points.push([x, y]);
+        }
+        mirror.remove();
+        points.push([sourceMax, previewMax]);
+        return points;
+    }
+
+    function linkScroll(input, preview) {
+        let anchors, frame, leader = input;
+        const applied = new Map();
+        function follow() {
+            frame = null;
+            if (!linked || tab !== 'split' || !input.isConnected) return;
+            anchors ??= scrollAnchors(input, preview);
+            if (anchors.length < 2) return;
+            const from = leader === input ? 0 : 1, to = 1 - from;
+            const other = leader === input ? preview : input;
+            const pos = Math.max(0, leader.scrollTop);
+            let i = 1;
+            while (i < anchors.length - 1 && anchors[i][from] < pos) i++;
+            const lo = anchors[i - 1], hi = anchors[i];
+            const ratio = (pos - lo[from]) / (hi[from] - lo[from]);
+            other.scrollTop = lo[to] + ratio * (hi[to] - lo[to]);
+            applied.set(other, other.scrollTop);
+        }
+        function refresh() {
+            anchors = null;
+            if (!frame) frame = requestAnimationFrame(follow);
+        }
+        for (const pane of [input, preview]) {
+            pane.addEventListener('keydown', event => {
+                if (!linked || tab !== 'split' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+                // Native textarea paging starts from the caret, which can be far outside the viewport.
+                event.preventDefault();
+                pane.scrollTop += (event.key === 'PageDown' ? 1 : -1) * pane.clientHeight * 0.9;
+            });
+            pane.addEventListener('scroll', () => {
+                // Ignore the scroll event generated by our own assignment, even after rounding.
+                const expected = applied.get(pane);
+                applied.delete(pane);
+                if (pane.scrollTop === expected || !linked || tab !== 'split') return;
+                leader = pane;
+                if (!frame) frame = requestAnimationFrame(follow);
+            });
+        }
+        preview.addEventListener('load', refresh, true);
+        if (window.ResizeObserver) {
+            const observer = new ResizeObserver(refresh);
+            observer.observe(input);
+            observer.observe(preview);
+        }
+        return () => {
+            leader = input;
+            refresh();
+        };
     }
 
     async function save(data) {
@@ -385,21 +486,35 @@ const journal = (() => {
             page.append(paper);
             const input = byId('journalText'), preview = paper.querySelector('article');
             input.setAttribute('aria-label', j('source'));
+            preview.tabIndex = 0;
+            preview.setAttribute('aria-label', j('preview'));
             input.value = draft;
+            input.setSelectionRange(0, 0);
             const tabs = paper.querySelector('.journal-tabs');
+            const align = linkScroll(input, preview);
+            const scrollButton = button(j('scrollSync'), () => {
+                linked = !linked;
+                localStorage.setItem('journalScrollSync', linked ? 'on' : 'off');
+                scrollButton.setAttribute('aria-pressed', linked);
+                if (linked) align();
+            }, 'journal-chip');
+            scrollButton.id = 'journalScrollSync';
+            scrollButton.setAttribute('aria-pressed', linked);
             function sync() {
                 draft = input.value;
                 const len = [...draft].length;
                 submit.disabled = !dirty() || len > 100000;
                 paper.querySelector('small').textContent = len > 100000 ? j('tooLong') :
                     len + ' / 100,000　' + (dirty() ? j('modified') : '');
-                if (!preview.hidden) markdown(preview, draft);
+                if (!preview.hidden) markdown(preview, draft, tab === 'split');
+                if (tab === 'split' && linked) align();
             }
             function choose(mode) {
                 tab = mode;
                 input.hidden = mode === 'preview';
                 preview.hidden = mode === 'source';
-                for (const b of tabs.querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.mode === mode);
+                scrollButton.hidden = mode !== 'split';
+                for (const b of tabs.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', b.dataset.mode === mode);
                 sync();
             }
             for (const mode of ['source', 'split', 'preview']) {
@@ -414,7 +529,7 @@ const journal = (() => {
             picker.hidden = true;
             const add = button(j('insertImage'), () => picker.click(), 'journal-chip');
             add.title = j('imageLimit');
-            tabs.append(add, picker, j('imageHint'));
+            tabs.append(scrollButton, add, picker, j('imageHint'));
             input.placeholder = j('hint');
             function insert(files) {
                 if (saving || !files.length) return;

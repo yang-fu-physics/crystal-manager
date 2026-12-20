@@ -55,6 +55,8 @@ Select a family in the sidebar and open **Family journal**, or use the book icon
 
 Edit up to 100,000 characters of Markdown. Use `[[H035]]` for a sample link, dollar signs for formulas and `- [ ]` for read-only tasks. Missing links appear disabled. Save explicitly. **Export MD** downloads the saved source. The AI assistant can read a saved journal and propose changes with a line diff. Review each card before saving. Undo is available for 30 minutes if the journal has not changed.
 
+In Split view, **Sync scrolling** links the source and preview in both directions using headings, paragraphs and table rows. Turn it off to compare different sections. This preference is saved in the browser.
+
 Use **Insert image** or paste into the Markdown editor to add independent journal illustrations. Preview them in Split or Preview, edit the alt text and save. Each save accepts up to eight new still PNG, JPEG or WebP images (12 MB and 12 megapixels each). Images are decoded, re-encoded and stored with the version in SQLite. Both full and incremental database snapshots include them. Removing a reference preserves older versions. Permanently deleting the journal removes its images too.
 
 Image requests require a signed-in browser session. External API tokens and AI receive only the reference in Markdown. Remote images are not loaded. The MD download contains site-relative links, so viewing images requires access to the original site.
