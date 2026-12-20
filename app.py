@@ -34,6 +34,15 @@ import backup as _backup_module
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from molmass_data import elenmentsmasstable
 
+def validate_credentials(password, secret):
+    if not isinstance(password, str) or password.strip() in ('', 'your-password-here', 'your-password'):
+        raise RuntimeError('Set a private LOGIN_PASSWORD in config.py before starting.')
+    if (not isinstance(secret, str) or len(secret.strip()) < 32
+            or secret.strip() in ('change-me-to-a-random-string', password.strip())):
+        raise RuntimeError('Set an independent random SECRET_KEY in config.py using secrets.token_urlsafe(32).')
+
+
+validate_credentials(config.LOGIN_PASSWORD, config.SECRET_KEY)
 app = Flask(__name__)
 app.register_blueprint(family_notes.api)
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max upload

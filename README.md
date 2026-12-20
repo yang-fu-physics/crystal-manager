@@ -86,8 +86,11 @@ cp config.py.example config.py
 
 Then edit `config.py`:
 
+Before starting or upgrading, set a private login password and generate SECRET_KEY once with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store it privately in config.py and keep it consistent across restarts. Startup rejects blank or example credentials, reused passwords and signing keys shorter than 32 characters. Rotating the key invalidates existing sessions, pending confirmations and undo links. Never commit config.py.
+
 ```python
-LOGIN_PASSWORD = "your-password"                # Login password
+LOGIN_PASSWORD = ""                            # Login password
+SECRET_KEY = ""                                # Independent random signing key
 APP_PORT = 5000                                 # Server port
 TIMEZONE_OFFSET_HOURS = 8                       # Timezone offset (e.g. 8 for CST)
 OPENAI_API_KEY = "sk-your-api-key"              # API Key for EDX recognition and manual translation
