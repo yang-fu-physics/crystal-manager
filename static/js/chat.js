@@ -271,13 +271,13 @@ function chatValue(field, value) {
     return String(value);
 }
 async function chatRequest(url, options) {
-    const response = await fetch(url, options);
+    const response = await apiFetch(url, options);
     const data = await response.json();
     if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
     return data;
 }
 async function readChatReply(options, onEvent) {
-    const response = await fetch('/api/chat', {
+    const response = await apiFetch('/api/chat', {
         ...options, headers: {...options.headers, Accept: 'application/x-ndjson'},
     });
     if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {

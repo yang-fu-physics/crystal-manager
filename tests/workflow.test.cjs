@@ -22,6 +22,16 @@ async function openEditor(t) {
     return w;
 }
 
+test('browser writes preserve request headers and stay on origin', async t => {
+    const w = await openEditor(t);
+    w.fetch = (url, options) => options;
+    const options = w.apiFetch('/api/samples', {method: 'PUT', headers: {'If-Match': 'v1'}});
+    assert.equal(options.headers['If-Match'], 'v1');
+    assert.equal(options.headers['X-Crystal-Request'], '1');
+    assert.equal(options.mode, 'same-origin');
+    assert.throws(() => w.apiFetch('https://other.test/', {method: 'POST'}));
+});
+
 test('deleted review links restore a usable chat and same-tab review links load in order', async t => {
     const w = await openEditor(t);
     const el = id => w.document.getElementById('aiChat' + id);

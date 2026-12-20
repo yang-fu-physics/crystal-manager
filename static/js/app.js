@@ -2,6 +2,15 @@
    晶体材料样品管理系统 - 前端主逻辑
    ============================================================ */
 
+function apiFetch(url, options = {}) {
+    if (options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) {
+        if (new URL(url, location.href).origin !== location.origin) throw new Error('Invalid origin');
+        options = {...options, mode: 'same-origin',
+            headers: {...options.headers, 'X-Crystal-Request': '1'}};
+    }
+    return fetch(url, options);
+}
+
 // ---- State ----
 let currentSampleId = null;   // 当前选中的样品 ID
 let selectionRequest = 0;
@@ -685,7 +694,7 @@ async function manageFamilies(retry) {
             const original = originalData;
             const version = sampleETag;
             try {
-                const response = await fetch('/api/families/rename', {
+                const response = await apiFetch('/api/families/rename', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', ...(version ? {'If-Match': version} : {})},
                     body: JSON.stringify({source, target, merge, source_version, target_version,
@@ -743,7 +752,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ============================================================
 async function syncGrowingTasks() {
     try {
-        const resp = await fetch('/api/samples/sync_todo', { method: 'POST' });
+        const resp = await apiFetch('/api/samples/sync_todo', { method: 'POST' });
         if (resp.ok) {
             const data = await resp.json();
             if (data.success && data.completed_samples && data.completed_samples.length > 0) {
@@ -1046,7 +1055,7 @@ async function translateGrowthProcess() {
     translateGrowthBtn.setAttribute('aria-busy', 'true');
 
     try {
-        const resp = await fetch('/api/results/translate', {
+        const resp = await apiFetch('/api/results/translate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1096,7 +1105,7 @@ async function translateResults() {
     translateResultsBtn.setAttribute('aria-busy', 'true');
 
     try {
-        const resp = await fetch('/api/results/translate', {
+        const resp = await apiFetch('/api/results/translate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1580,13 +1589,13 @@ async function saveSample() {
     try {
         let resp;
         if (isNewSample) {
-            resp = await fetch('/api/samples', {
+            resp = await apiFetch('/api/samples', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data)
             });
         } else {
-            resp = await fetch(`/api/samples/${encodeURIComponent(savingForSampleId)}`, {
+            resp = await apiFetch(`/api/samples/${encodeURIComponent(savingForSampleId)}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1675,7 +1684,7 @@ async function deleteSample() {
     const deletingSelection = ++selectionRequest;
 
     try {
-        const resp = await fetch(`/api/samples/${encodeURIComponent(currentSampleId)}`, {
+        const resp = await apiFetch(`/api/samples/${encodeURIComponent(currentSampleId)}`, {
             method: 'DELETE'
         });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
@@ -1860,7 +1869,7 @@ async function calculateMass() {
     }
 
     try {
-        const resp = await fetch('/api/calculate_mass', {
+        const resp = await apiFetch('/api/calculate_mass', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1998,7 +2007,7 @@ async function uploadFiles(files, type) {
     };
 
     try {
-        const resp = await fetch(urlMap[type], {
+        const resp = await apiFetch(urlMap[type], {
             method: 'POST',
             body: formData
         });
@@ -2236,7 +2245,7 @@ async function moveEdx(edxId, direction) {
         .filter(id => !isNaN(id));
 
     try {
-        const resp = await fetch('/api/edx/reorder', {
+        const resp = await apiFetch('/api/edx/reorder', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ordered_ids: orderedIds })
@@ -2360,7 +2369,7 @@ async function recognizeEdx(edxId, btn) {
     `;
 
     try {
-        const resp = await fetch(`/api/edx/${edxId}/recognize`, { method: 'POST' });
+        const resp = await apiFetch(`/api/edx/${edxId}/recognize`, { method: 'POST' });
 
         if (!resp.ok) {
             const err = await resp.json();
@@ -2430,7 +2439,7 @@ async function deleteAttachment(type, id) {
     };
 
     try {
-        const resp = await fetch(urlMap[type], { method: 'DELETE' });
+        const resp = await apiFetch(urlMap[type], { method: 'DELETE' });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
 
         showToast(t('messages.deleteSuccess'), 'success');
@@ -2523,7 +2532,7 @@ async function logout() {
     if (!journal.canLeave()) return;
     if (!confirm(t('messages.confirmLogout'))) return;
     try {
-        await fetch('/api/logout', { method: 'POST' });
+        await apiFetch('/api/logout', { method: 'POST' });
     } catch (e) { /* ignore */ }
     window.location.href = '/login';
 }
@@ -2671,7 +2680,7 @@ async function downloadSelectedExport(format, sampleIds) {
     const endpoint = format === 'pptx'
         ? `/api/samples/export_pptx?lang=${currentLang}`
         : `/api/samples/export?lang=${currentLang}`;
-    const response = await fetch(endpoint, {
+    const response = await apiFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sample_ids: sampleIds })
@@ -2772,7 +2781,7 @@ async function handleMsTodo() {
         if (data.connected) {
             // 已连接，提供断开选项
             if (confirm(t('msTodo.confirmDisconnect'))) {
-                await fetch('/api/ms-disconnect', { method: 'POST' });
+                await apiFetch('/api/ms-disconnect', { method: 'POST' });
                 showToast(t('msTodo.disconnect'), 'info');
                 checkMsStatus();
             }
@@ -2962,7 +2971,7 @@ async function saveReorder() {
     if (orderedIds.length === 0) return;
 
     try {
-        const resp = await fetch('/api/samples/reorder', {
+        const resp = await apiFetch('/api/samples/reorder', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ordered_ids: orderedIds })

@@ -2,6 +2,9 @@
 """Microsoft To Do 集成模块 — 烧制结束时间提醒"""
 
 import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from contextlib import closing
 import json
 import logging
@@ -19,37 +22,37 @@ logger = logging.getLogger(__name__)
 # MSAL Token Cache (持久化到文件)
 # ============================================================
 
-_token_cache = msal.SerializableTokenCache()
+_cache_lock = Lock()
 
 
-def _load_cache():
-    """从文件加载 token cache"""
-    if os.path.exists(config.MS_TOKEN_CACHE_PATH):
+def _save_cache(cache):
+    if not cache.has_state_changed:
+        return
+    path = Path(config.MS_TOKEN_CACHE_PATH)
+    tmp = NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(cache.serialize())
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _get_msal_app(cache=None):
+    if cache is None:
+        cache = msal.SerializableTokenCache()
+        path = Path(config.MS_TOKEN_CACHE_PATH)
         try:
-            with open(config.MS_TOKEN_CACHE_PATH, "r", encoding="utf-8") as f:
-                _token_cache.deserialize(f.read())
-        except Exception as e:
-            logger.warning(f"读取 MS token cache 失败: {e}")
-
-
-def _save_cache():
-    """将 token cache 保存到文件"""
-    if _token_cache.has_state_changed:
-        try:
-            with open(config.MS_TOKEN_CACHE_PATH, "w", encoding="utf-8") as f:
-                f.write(_token_cache.serialize())
-        except Exception as e:
-            logger.warning(f"保存 MS token cache 失败: {e}")
-
-
-def _get_msal_app():
-    """创建 MSAL ConfidentialClientApplication"""
-    _load_cache()
+            contents = path.read_text(encoding='utf-8')
+        except FileNotFoundError:
+            contents = None
+        if contents is not None:
+            cache.deserialize(contents)
     return msal.ConfidentialClientApplication(
         client_id=config.MS_CLIENT_ID,
         client_credential=config.MS_CLIENT_SECRET,
         authority=config.MS_AUTHORITY,
-        token_cache=_token_cache,
+        token_cache=cache,
     )
 
 
@@ -75,61 +78,45 @@ def get_auth_url(state=None):
 
 def acquire_token_by_code(code):
     """用授权码换取 access token"""
-    app = _get_msal_app()
+    cache = msal.SerializableTokenCache()
+    app = _get_msal_app(cache)
     result = app.acquire_token_by_authorization_code(
-        code,
-        scopes=config.MS_SCOPES,
-        redirect_uri=config.MS_REDIRECT_URI,
+        code, scopes=config.MS_SCOPES, redirect_uri=config.MS_REDIRECT_URI,
     )
-    _save_cache()
-    if "access_token" in result:
-        logger.info("Microsoft To Do 授权成功")
-        return True, None
-    else:
-        err = result.get("error_description", result.get("error", "未知错误"))
-        logger.error(f"Microsoft To Do 授权失败: {err}")
-        return False, err
+    accounts = app.get_accounts()
+    if "access_token" not in result or len(accounts) != 1:
+        return False, "授权失败"
+    with _cache_lock:
+        previous = _get_msal_app().get_accounts()
+        if previous and (len(previous) != 1 or
+                         previous[0]['home_account_id'] != accounts[0]['home_account_id']):
+            return False, "请先断开已有账户"
+        _save_cache(cache)
+    return True, None
 
 
 def get_access_token():
-    """获取有效的 access token（自动刷新）"""
-    app = _get_msal_app()
-    accounts = app.get_accounts()
-    if not accounts:
-        return None
-
-    # 使用第一个已缓存的账户
-    result = app.acquire_token_silent(
-        scopes=config.MS_SCOPES,
-        account=accounts[0],
-    )
-    _save_cache()
-
-    if result and "access_token" in result:
-        return result["access_token"]
-
+    """串行刷新，避免断开连接后旧缓存被写回。"""
+    with _cache_lock:
+        app = _get_msal_app()
+        accounts = app.get_accounts()
+        if len(accounts) != 1:
+            return None
+        result = app.acquire_token_silent(scopes=config.MS_SCOPES, account=accounts[0])
+        _save_cache(app.token_cache)
+    if result and 'access_token' in result:
+        return result['access_token']
     logger.warning("无法刷新 Microsoft access token，需要重新授权")
     return None
 
 
 def is_connected():
-    """检查是否已通过 Microsoft 授权（有缓存的账户）"""
-    if not is_configured():
-        return False
-    app = _get_msal_app()
-    accounts = app.get_accounts()
-    return len(accounts) > 0
+    return is_configured() and len(_get_msal_app().get_accounts()) == 1
 
 
 def disconnect():
-    """断开 Microsoft 连接（清除 token cache）"""
-    global _token_cache
-    _token_cache = msal.SerializableTokenCache()
-    if os.path.exists(config.MS_TOKEN_CACHE_PATH):
-        try:
-            os.remove(config.MS_TOKEN_CACHE_PATH)
-        except Exception as e:
-            logger.warning(f"删除 MS token cache 文件失败: {e}")
+    with _cache_lock:
+        Path(config.MS_TOKEN_CACHE_PATH).unlink(missing_ok=True)
     logger.info("已断开 Microsoft To Do 连接")
 
 
