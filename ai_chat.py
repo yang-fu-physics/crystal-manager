@@ -306,6 +306,9 @@ def prepare_note(arguments, journals, conversation_id):
     else:
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
+    if family_notes.IMAGE_REF.search(after):
+        with closing(models.get_db()) as conn:
+            family_notes.validate_images(conn, family, after)
     if before == after:
         raise BadRequest('研究记录没有变化')
     card = dict(kind='family_note', family=family, operation=operation)

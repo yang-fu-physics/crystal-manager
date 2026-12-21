@@ -78,12 +78,15 @@ def list_full_backups():
                   and os.path.isfile(os.path.join(config.FULL_BACKUP_FOLDER, name)))
 
 
-def _copy_database(source, destination):
+def _copy_database(source, destination, compact=False):
     # 整库快照：样品、聊天会话/消息、确认及撤销状态均包含在内。
     with closing(sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro", uri=True)) as src:
         with closing(sqlite3.connect(destination)) as dst:
             with dst:
-                src.backup(dst)
+                src.backup(dst, pages=256, sleep=0.05)
+            # Reclaim free pages in staged snapshots of older databases, never rebuild the live database.
+            if compact and dst.execute('PRAGMA freelist_count').fetchone()[0] >= 256:
+                dst.execute('VACUUM')
 
 
 def _sha256(path):
@@ -159,7 +162,7 @@ def _write_full_backup():
     files = {}
     with tempfile.TemporaryDirectory(prefix=".full-", dir=config.FULL_BACKUP_FOLDER) as temporary:
         database = Path(temporary, "db.sqlite")
-        _copy_database(config.DATABASE_PATH, database)
+        _copy_database(config.DATABASE_PATH, database, True)
         archive = Path(temporary, name)
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
             output.write(database, "db.sqlite")
@@ -202,7 +205,7 @@ def run_backup():
         if target.exists():
             raise FileExistsError(f"增量备份已存在: {timestamp}")
         with tempfile.TemporaryDirectory(prefix=".incremental-", dir=config.BACKUP_FOLDER) as temporary:
-            _copy_database(config.DATABASE_PATH, Path(temporary, "db.sqlite"))
+            _copy_database(config.DATABASE_PATH, Path(temporary, "db.sqlite"), True)
             files, copied, deleted, added, updated = _backup_files(temporary, manifest["files"])
             _check_attachments(Path(temporary, "db.sqlite"), files)
             info = {

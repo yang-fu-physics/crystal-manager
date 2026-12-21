@@ -565,7 +565,8 @@ test('journal paste, file selection, preview, save retry and cancel keep images 
     let previews = 0, saves = 0;
     w.URL.createObjectURL = () => 'blob:preview-' + ++previews;
     w.URL.revokeObjectURL = url => revoked.push(url);
-    const doc = {family: 'A', content: '![external](https://example.test/test.png)', version: '1'};
+    const doc = {family: 'A', version: '1', content: ['https://example.test/test.png', 'javascript:x',
+        'blob:bad', 'data:image/png;base64,xxx'].map(src => '![x" onerror="bad](' + src + ')').join(' ')};
     const rows = [{id: 'S', family: 'A', is_successful: 2, dopants: []}];
     w.fetch = async (url, options) => {
         if (options?.method === 'PUT') {
@@ -588,6 +589,7 @@ test('journal paste, file selection, preview, save retry and cancel keep images 
     assert.equal(el('#journal img'), null);
     el('#journal .btn-primary').click();
     const input = el('#journalText');
+    input.dispatchEvent(new w.Event('paste'));
     const image = new w.File(['image'], 'drawing.png', {type: 'image/png'});
     const paste = () => {
         const event = new w.Event('paste', {cancelable: true});
@@ -605,7 +607,10 @@ test('journal paste, file selection, preview, save retry and cancel keep images 
     assert.equal(el('#journal article img').getAttribute('src'), 'blob:preview-1');
     assert.equal(w.document.querySelectorAll('#journal article img').length, 2);
     assert.equal(saves, 0);
-    await el('#journal .btn-primary').onclick();
+    const saving = el('#journal .btn-primary').onclick();
+    assert.ok(el('#journalAddImage').disabled);
+    await saving;
+    assert.equal(el('#journalAddImage').disabled, false);
     assert.equal(el('#journalText'), input);
     assert.equal(revoked.length, 0);
     await el('#journal .btn-primary').onclick();

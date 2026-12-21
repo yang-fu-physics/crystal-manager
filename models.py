@@ -38,6 +38,9 @@ def init_db():
     conn = get_db()
     cursor = conn.cursor()
 
+    # Enable page reclamation on new databases without rebuilding existing installations.
+    if cursor.execute('PRAGMA page_count').fetchone()[0] == 0:
+        cursor.execute('PRAGMA auto_vacuum=INCREMENTAL')
     cursor.executescript("""
         CREATE TABLE IF NOT EXISTS samples (
             id TEXT PRIMARY KEY,

@@ -15,7 +15,7 @@ translations.zh.journal = {
     mergeWarning: '两个体系都有研究记录，将保留双方历史并将来源正文追加在目标正文后。',
     edit: '编辑', source: '源码', split: '分栏', preview: '预览', toc: '本页目录', missing: '未找到该样品',
     hint: 'Markdown · 使用 [[样品编号]] 引用样品', discard: '有未保存的修改，确定放弃并离开？',
-    finish: '请先保存或取消研究记录的编辑。', conflict: '记录已变化，请复制需要保留的草稿，重新打开后再编辑。',
+    finish: '请先保存或取消研究记录的编辑。', conflict: '记录已变化，请复制需要保留的草稿，重新打开后再编辑并重新插入未保存的图片。',
     historyConflict: '研究记录已变化，请重新打开记录再对比或恢复版本。',
     deleteConflict: '研究记录已变化，请查看最新内容后再确认删除。', hasSamples: '该体系已有样品，无法删除研究记录。',
     total: '共 {0} 个样品', undecided: '未判定', success: '已成功', pending: '待定 / 进行中',
@@ -41,7 +41,7 @@ translations.en.journal = {
     mergeWarning: 'Both journals have entries. Source text will follow the target text. Both histories will be kept.',
     edit: 'Edit', source: 'Source', split: 'Split', preview: 'Preview', toc: 'Contents', missing: 'Sample not found',
     hint: 'Markdown · Link a sample with [[sample ID]]', discard: 'Discard unsaved changes and leave?',
-    finish: 'Save or cancel the journal edit first.', conflict: 'The journal changed. Copy your draft before reopening it to edit.',
+    finish: 'Save or cancel the journal edit first.', conflict: 'The journal changed. Copy your draft before reopening. Reinsert unsaved images.',
     historyConflict: 'The journal changed. Reopen it before comparing or restoring versions.',
     deleteConflict: 'The journal changed. Review the latest content before deleting it.',
     hasSamples: 'This family now has samples. Its journal cannot be deleted.',
@@ -131,9 +131,16 @@ const journal = (() => {
         if (message.includes('不存在') || message.includes('未找到')) return j('missingFamily');
         return currentLang === 'zh' ? message : j('failed');
     }
+    function referencedImages(content) {
+        return new Set([...content.matchAll(/\/api\/family-note\/images\/([0-9a-f]{32})(?![0-9a-f])/g)].map(m => m[1]));
+    }
     async function request(url, options, conflict = 'historyConflict') {
         const res = await fetch(url, options);
         if (res.status === 204) return true;
+        if (res.status === 413) throw new Error(j('imageLimit'));
+        if (!res.ok && res.headers && !res.headers.get('Content-Type')?.includes('json')) {
+            throw new Error(j('failed') + ' (HTTP ' + res.status + ')');
+        }
         const data = await res.json();
         if (res.status === 409) {
             const key = data.error.includes('没有样品') ? 'hasSamples' : conflict;
@@ -439,11 +446,14 @@ const journal = (() => {
         selectionRequest++;
         saving = true;
         const input = byId('journalText');
+        const add = byId('journalAddImage');
+        if (add) add.disabled = true;
         if (input) input.readOnly = true;
         try {
             const headers = {'If-Match': '"' + doc.version + '"'};
             let body;
-            const added = [...images].filter(([id]) => data.content?.includes('/api/family-note/images/' + id));
+            const references = referencedImages(data.content || '');
+            const added = [...images].filter(([id]) => references.has(id));
             if (added.length) {
                 body = new FormData();
                 body.append('content', data.content);
@@ -464,6 +474,7 @@ const journal = (() => {
         finally {
             saving = false;
             if (input) input.readOnly = false;
+            if (add) add.disabled = false;
         }
     }
     function render() {
@@ -528,12 +539,14 @@ const journal = (() => {
             picker.accept = 'image/png,image/jpeg,image/webp';
             picker.hidden = true;
             const add = button(j('insertImage'), () => picker.click(), 'journal-chip');
+            add.id = 'journalAddImage';
             add.title = j('imageLimit');
             tabs.append(scrollButton, add, picker, j('imageHint'));
             input.placeholder = j('hint');
             function insert(files) {
                 if (saving || !files.length) return;
-                const retained = [...images.keys()].filter(id => input.value.includes('/api/family-note/images/' + id));
+                const references = referencedImages(input.value);
+                const retained = [...images.keys()].filter(id => references.has(id));
                 if (files.length + retained.length > 8 || files.some(f =>
                     !picker.accept.split(',').includes(f.type) || f.size > 12 * 1024 * 1024)) {
                     showToast(j('imageLimit'), 'warning');
@@ -560,7 +573,7 @@ const journal = (() => {
                 picker.value = '';
             };
             input.onpaste = event => {
-                const files = [...event.clipboardData.files].filter(f => f.type.startsWith('image/'));
+                const files = [...(event.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
                 if (!files.length) return;
                 event.preventDefault();
                 insert(files);

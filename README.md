@@ -57,7 +57,7 @@ Edit up to 100,000 characters of Markdown. Use `[[H035]]` for a sample link, dol
 
 In Split view, **Sync scrolling** links the source and preview in both directions using headings, paragraphs and table rows. Turn it off to compare different sections. This preference is saved in the browser.
 
-Use **Insert image** or paste into the Markdown editor to add independent journal illustrations. Preview them in Split or Preview, edit the alt text and save. Each save accepts up to eight new still PNG, JPEG or WebP images (12 MB and 12 megapixels each). Images are decoded, re-encoded and stored with the version in SQLite. Both full and incremental database snapshots include them. Removing a reference preserves older versions. Permanently deleting the journal removes its images too.
+Use **Insert image** or paste into the Markdown editor to add independent journal illustrations. Preview them in Split or Preview, edit the alt text and save. Each save accepts up to eight new still PNG, JPEG or WebP images (12 MB and 12 megapixels each). Images are decoded, re-encoded and stored with the version in SQLite. Both full and incremental database snapshots include them. Removing a reference preserves older versions. Permanently deleting the journal removes its images too. Each incremental backup includes the entire database. Budget for its size times the number of retained snapshots. New databases reclaim free pages on journal deletion. Older databases with substantial unused space are compacted in the backup copy.
 
 Image requests require a signed-in browser session. External API tokens and AI receive only the reference in Markdown. Remote images are not loaded. The MD download contains site-relative links, so viewing images requires access to the original site.
 

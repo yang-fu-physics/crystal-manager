@@ -37,12 +37,22 @@ def uploaded_images():
             with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'WEBP')) as image:
                 if image.width * image.height > 12_000_000 or getattr(image, 'is_animated', False):
                     raise BadRequest('仅支持不超过 1200 万像素的静态图片')
-                fmt = 'JPEG' if image.format == 'JPEG' else 'PNG'
-                rendered = ImageOps.exif_transpose(image).convert('RGB' if fmt == 'JPEG' else 'RGBA')
+                fmt = image.format
+                rendered = ImageOps.exif_transpose(image)
+                if fmt == 'PNG':
+                    if 'transparency' in rendered.info:
+                        rendered = rendered.convert('RGBA')
+                    options = dict(optimize=True)
+                elif fmt == 'WEBP':
+                    options = dict(quality=90, method=4)
+                else:
+                    if rendered.mode not in ('RGB', 'L'):
+                        rendered = rendered.convert('RGB')
+                    options = dict(quality=90, optimize=True)
                 rendered.info.clear()
                 output = BytesIO()
-                rendered.save(output, format=fmt, quality=95)
-        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+                rendered.save(output, format=fmt, **options)
+        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError, EOFError) as exc:
             raise BadRequest('请上传有效的 PNG、JPEG 或 WebP 图片') from exc
         if output.tell() > MAX_IMAGE_BYTES:
             raise BadRequest('转换后单张图片不能超过 12 MB')
@@ -82,11 +92,15 @@ def digest(name, revision):
     return hashlib.sha256(f'{name}:{revision}'.encode()).hexdigest()
 
 
-def snapshot(conn, name, content, source, summary):
-    validate(content)
+def validate_images(conn, name, content):
     for key in set(IMAGE_REF.findall(content)):
         if not conn.execute('SELECT 1 FROM family_images WHERE id=? AND family=?', (key, name)).fetchone():
             raise BadRequest('图片不属于当前研究记录或已失效')
+
+
+def snapshot(conn, name, content, source, summary):
+    validate(content)
+    validate_images(conn, name, content)
     conn.execute('INSERT INTO family_versions(family,origin,content,source,summary,created_at) '
                  'VALUES(?,?,?,?,?,?)', (name, name, content, source, summary, config.get_local_now().isoformat()))
     return get(conn, name)
@@ -194,19 +208,25 @@ def write():
     name = models.family_name(request.args.get('name'))
     # Decode before taking SQLite's write lock. The revision check and both inserts are atomic.
     upload = request.method == 'PUT' and request.mimetype == 'multipart/form-data'
+    if not request.if_match or request.if_match.star_tag:
+        raise Conflict('研究记录已变化，请重新加载')
     if upload:
         content, images = uploaded_images()
     with models.transaction() as conn:
         current = get(conn, name)
-        if request.if_match.star_tag or not request.if_match.contains_weak(current['version']):
+        if not request.if_match.contains_weak(current['version']):
             raise Conflict('研究记录已变化，请重新加载')
         if request.method == 'DELETE':
             if conn.execute('SELECT 1 FROM samples WHERE family=?', (name,)).fetchone():
                 raise Conflict('仅可删除没有样品的体系记录')
             conn.execute('DELETE FROM family_images WHERE family=?', (name,))
             conn.execute('DELETE FROM family_versions WHERE family=?', (name,))
+            if conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
+                conn.execute('PRAGMA incremental_vacuum').fetchall()
             return '', 204
         if upload:
+            if content == current['content']:
+                raise Conflict('正文未变化，请重新打开记录')
             for key, (mime, data) in images.items():
                 if conn.execute('SELECT 1 FROM family_images WHERE id=?', (key,)).fetchone():
                     raise Conflict('图片已存在，请重新打开记录')
