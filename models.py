@@ -266,7 +266,7 @@ def get_sample_subfolder(sample_id: str, subtype: str) -> str:
 
 def sintering_status(start, duration, now):
     """Return the phase of a complete local schedule, or None for manual tracking."""
-    if not start or not isinstance(duration, (float, int)) or not 0 <= duration < float('inf'):
+    if not start or type(duration) not in (int, float) or not 0 <= duration < float('inf'):
         return None
     try:
         began = datetime.fromisoformat(start)

@@ -438,6 +438,26 @@ test('filter triggers toggle and keep stable family and element ordering', async
     }
 });
 
+test('legacy schedules and manual phase changes preserve optimistic locking', async t => {
+    const w = await openEditor(t);
+    assert.equal(w.phaseAt('2026-01-01 11:00', 2), 3);
+    assert.equal(w.phaseAt('2026-01-01', 1), 4);
+    assert.equal(w.phaseAt('2026-01-01', Infinity), null);
+    assert.equal(w.phaseAt('invalid', 1), null);
+    let automatic = true, version;
+    w.fetch = async (url, options = {}) => {
+        if (options.method === 'PUT') version = options.headers['If-Match'];
+        const data = {id: 'B', is_successful: 4, ...(automatic ? {status_auto: true} : {})};
+        return {ok: true, headers: {get: () => automatic ? '"auto"' : '"manual"'},
+            json: async () => url.includes('?') ? [] : data};
+    };
+    await w.editor.selectSample('B', false);
+    automatic = false;
+    await w.editor.uploadFiles([new w.File(['a'], 'a.dat')], 'datafiles');
+    await w.editor.saveSample();
+    assert.equal(version, '"auto"');
+});
+
 test('sintering preview follows the server clock and respects manual conclusions', async t => {
     const w = await openEditor(t);
     const get = id => w.document.getElementById(id);

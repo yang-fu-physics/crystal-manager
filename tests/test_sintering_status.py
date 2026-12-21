@@ -80,3 +80,35 @@ def test_todo_can_complete_an_automatically_growing_sample_early(app, monkeypatc
     monkeypatch.setattr(todo_integration.http_requests, 'get', Mock(return_value=response))
     assert todo_integration.sync_growing_tasks(models) == ['A']
     assert models.get_sample('A')['is_successful'] == 4
+
+
+def test_read_token_and_export_share_auto_status(client, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', 'reader', raising=False)
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    models.create_sample({'id': 'A', **DATA, 'sintering_duration': 0})
+    assert client.get('/').cache_control.no_store
+    assert models.sintering_status(DATA['sintering_start'], True, START) is None
+    with models.transaction() as conn:
+        before = tuple(conn.execute("SELECT * FROM samples").fetchone())
+    for seconds, expected in ((-1, 2), (0, 4)):
+        monkeypatch.setattr(test_config, 'get_local_now', lambda: START + timedelta(seconds=seconds))
+        response = client.get('/api/samples/A', headers={'Authorization': 'Bearer reader'})
+        assert response.json['is_successful'] == expected and response.json['status_auto']
+    with models.transaction() as conn:
+        assert tuple(conn.execute("SELECT * FROM samples").fetchone()) == before
+    assert b'Done' in client.get('/api/samples/export?lang=en').data
+    for url, file in [('export_pptx', 'ppt/slides/slide1.xml'), ('A/export_word', 'word/document.xml')]:
+        response = client.get('/api/samples/' + url + '?lang=en')
+        with ZipFile(BytesIO(response.data)) as archive:
+            xml = archive.read(file)
+            assert b'Done' in xml
+            if file.startswith('word'):
+                assert b'(0 h)' in xml
+                assert 'Done.docx' in response.headers['Content-Disposition']
+    operation = {'operation': 'update', 'sample_id': 'A', 'changes': {'status': 3}}
+    response = client.post('/api/proposals', json={'operations': [operation]},
+                           headers={'Authorization': 'Bearer writer'})
+    assert response.status_code == 400 and '没有改变' in response.json['error']

@@ -11,7 +11,7 @@ let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
 let autoPhase = false;
 const serverWallTime = Date.parse(document.querySelector('meta[name=server-time]').content + 'Z');
-const clockOffset = serverWallTime - Date.now();
+const clockOffset = Number.isFinite(serverWallTime) ? serverWallTime - Date.now() : null;
 let isNewSample = false;      // 是否是新建样品
 let originalData = null;      // 编辑前的原始数据 (用于退出编辑恢复)
 let allElements = {};         // 元素摩尔质量表
@@ -754,17 +754,28 @@ async function syncGrowingTasks() {
             if (data.success && data.completed_samples && data.completed_samples.length > 0) {
                 const ids = data.completed_samples.join(', ');
                 showToast(`样品 ${ids} 已生长完成！已自动更新。`, 'success');
-                setTimeout(() => {
-                    loadSampleList(searchInput.value);
-                    // 如果正在编辑的样品正好完成了，静默更新状态按钮，避免用户保存时将其又覆盖为生长中
-                    if (currentSampleId && data.completed_samples.includes(currentSampleId)) {
-                        const toggleDone = document.getElementById('toggleDone');
-                        const toggleGrowing = document.getElementById('toggleGrowing');
-                        if (toggleGrowing) toggleGrowing.classList.remove('active');
+                await loadSampleList(searchInput.value);
+                const id = currentSampleId;
+                if (id && data.completed_samples.includes(id)) {
+                    const original = originalData;
+                    const version = sampleETag;
+                    const detail = await fetch(`/api/samples/${encodeURIComponent(id)}`);
+                    if (!detail.ok) throw new Error(t('messages.fetchSampleFailed'));
+                    const saved = await detail.json();
+                    if (original !== originalData || version !== sampleETag || id !== currentSampleId ||
+                        saved.status_auto || saved.is_successful !== 4 || sampleForm.style.display === 'none') return;
+                    const expected = {...original, is_successful: 4};
+                    delete expected.status_auto;
+                    if (JSON.stringify(saved) !== JSON.stringify(expected)) return;
+                    originalData = saved;
+                    sampleETag = sampleVersion(detail);
+                    if (autoPhase || toggleGrowing.classList.contains('active')) {
                         autoPhase = false;
-                        if (toggleDone) toggleDone.classList.add('active');
+                        for (const button of [toggleSuccess, toggleFail, togglePending, toggleGrowing, toggleDone]) {
+                            button.classList.toggle('active', button === toggleDone);
+                        }
                     }
-                }, 2000);
+                }
             }
         }
     } catch (e) {
@@ -954,6 +965,7 @@ function bindEvents() {
 
     // Sintering time
     btnNow.addEventListener('click', () => {
+        if (clockOffset === null) return showToast(t('messages.fetchSampleFailed'), 'error');
         sinteringStartInput.value = new Date(Date.now() + clockOffset).toISOString().slice(0, 16);
         updateSinteringEnd();
     });
@@ -1660,6 +1672,7 @@ function cancelEdit() {
     selectionRequest++;
     if (isNewSample) {
         // 退出新建
+        autoPhase = false;
         sampleForm.style.display = 'none';
         emptyState.style.display = 'flex';
         isEditing = false;
@@ -1688,6 +1701,7 @@ async function deleteSample() {
 
         if (selectionRequest !== deletingSelection) return loadSampleList(searchInput.value, true);
         showToast(t('messages.deleteSuccess'), 'success');
+        autoPhase = false;
         sampleForm.style.display = 'none';
         emptyState.style.display = 'flex';
         currentSampleId = null;
@@ -1961,7 +1975,7 @@ async function refreshAttachments(id, flag) {
 
     const collections = ['photos', 'xrd_images', 'edx_images', 'data_files', 'other_files'];
     // 上传只能改变对应测量标记。其他字段发生变化时保留旧版本，交由保存时提示冲突。
-    const sameRecord = Object.keys(sample).every(key =>
+    const sameRecord = !!original.status_auto === !!sample.status_auto && Object.keys(sample).every(key =>
         (key === 'is_successful' && original.status_auto && sample.status_auto) ||
         collections.includes(key) || (pendingAttachmentFlags.has(key) && sample[key] === 1) ||
         JSON.stringify(original[key]) === JSON.stringify(sample[key]));
@@ -2829,10 +2843,14 @@ function datetimeLocalToIso(localStr) {
 
 // Represent the configured server's local clock as UTC to avoid browser timezone/DST conversions.
 function phaseAt(start, hours) {
-    const began = Date.parse(start + 'Z');
-    if (!Number.isFinite(began) || hours === '' || hours == null || !(hours >= 0)) return null;
+    if (clockOffset === null || !start || hours == null || String(hours).trim() === '') return null;
+    const duration = Number(hours);
+    const local = start.replace(' ', 'T');
+    if (!/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?$/.test(local)) return null;
+    const began = Date.parse((local.length === 10 ? local + 'T00:00' : local) + 'Z');
     const elapsed = Date.now() + clockOffset - began;
-    return elapsed < 0 ? 2 : elapsed < hours * 3600000 ? 3 : 4;
+    if (!Number.isFinite(elapsed) || !Number.isFinite(duration) || duration < 0) return null;
+    return elapsed < 0 ? 2 : elapsed < duration * 3600000 ? 3 : 4;
 }
 
 function previewPhase() {
@@ -2846,9 +2864,13 @@ function previewPhase() {
 }
 
 function refreshSintering() {
+    if (document.hidden) return;
     if (autoPhase) previewPhase();
-    const changed = catalog.some(s => s.status_auto &&
-        phaseAt(s.sintering_start, s.sintering_duration) !== s.is_successful);
+    const changed = catalog.some(s => {
+        if (!s.status_auto) return false;
+        const phase = phaseAt(s.sintering_start, s.sintering_duration);
+        return phase !== null && phase !== s.is_successful;
+    });
     if (changed && !isReorderMode) loadSampleList(searchInput.value, true);
 }
 

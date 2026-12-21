@@ -83,7 +83,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
    - `tags`：全量替换的非空字符串数组，≤ **50** 条，每条 ≤ **60** 字符；不能传 `null`。
 5. **样品其他字段约束**：
    - 文本字段各 ≤ **20,000** 字符；`status` 为整数 `0`–`4`；测量/文件标记为整数 `0`/`1`（非布尔）。
-   - `sintering_start` 为本地时间 `YYYY-MM-DDTHH:MM`（**不带时区/Z**）；`sintering_duration` ∈ `[0, 9999]` 或 `null`；**禁止提交派生字段 `sintering_end`、`actual_masses`**。
+   - `sintering_start` 为本地时间 `YYYY-MM-DDTHH:MM`（**不带时区/Z**）；`sintering_duration` ∈ `[0, 9999]` 或 `null`；只改时间时省略 `status`。`status_auto: true` 表示系统根据时间自动显示待定、生长中或生长完成。**禁止提交派生字段 `status_auto`、`sintering_end`、`actual_masses`**。
    - `element_ratios`（1–118 项，全量替换）每项仅含 `element`/`ratio`（`0 < r <= 150`）/`is_reference`（恰 1 项为 `true`）；`reference_mass` ∈ `(0, 50]`（克）。
 6. **研究记录（`family_note`）约束**：
    - 提交前**必先读取 `GET /api/families/<name>` 拿到最新 `version`** 并写入 `family_note.version`（空正文同样有 `version`）。

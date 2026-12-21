@@ -279,6 +279,11 @@ def prepare_change(operation, sample_id, changes, conversation_id):
     previous = stored_record(existing) if existing else {}
     if operation == 'create':
         changes.setdefault('status', 2)
+    planned = {**previous, **changes}
+    phase = models.sintering_status(planned.get('sintering_start'), planned.get('sintering_duration'),
+                                    config.get_local_now())
+    if changes.get('status') == 3 and phase is not None:
+        changes['status'] = 2
     changes = {key: value for key, value in changes.items() if previous.get(key) != value or key not in previous}
     if not changes:
         raise BadRequest('方案没有改变任何字段')
@@ -286,10 +291,7 @@ def prepare_change(operation, sample_id, changes, conversation_id):
                 'version': fingerprint(existing), 'conversation_id': conversation_id}
     preview = dict(changes)
     if changes.keys() & {'status', 'sintering_start', 'sintering_duration'}:
-        planned = {**previous, **changes}
         if planned['status'] in (2, 3):
-            phase = models.sintering_status(planned.get('sintering_start'), planned.get('sintering_duration'),
-                                            config.get_local_now())
             preview['status'] = planned['status'] if phase is None else phase
             if preview['status'] == before.get('status') and 'status' not in changes:
                 del preview['status']
