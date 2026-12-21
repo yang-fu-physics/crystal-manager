@@ -106,6 +106,8 @@ def check_login():
         return
     if request.endpoint == 'external_proposals':
         return jsonify(error='请提供独立读写令牌'), 401, {'WWW-Authenticate': 'Bearer'}
+    if 'expires_at' in session and session['expires_at'] <= time.time():
+        session.clear()
     # Browser writes require a custom header. Never grant cross-origin CORS access.
     if request.method not in ('GET', 'HEAD', 'OPTIONS') and (
             request.endpoint == 'do_login' or session.get('logged_in')):
@@ -145,6 +147,9 @@ def _check_password(password):
     ip = request.remote_addr or 'unknown'
     now = time.time()
 
+    for address, attempt in list(_login_attempts.items()):
+        if attempt['expires'] <= now:
+            del _login_attempts[address]
     # 检查是否被锁定
     record = _login_attempts.get(ip, {})
     locked_until = record.get('locked_until', 0)
@@ -159,15 +164,16 @@ def _check_password(password):
         session.clear()
         session.permanent = True
         session['logged_in'] = True
+        session['expires_at'] = now + app.permanent_session_lifetime.total_seconds()
         return jsonify({'success': True})
 
     # 登录失败
     count = record.get('count', 0) + 1
     if count >= LOGIN_MAX_FAILURES:
-        _login_attempts[ip] = {'count': count, 'locked_until': now + LOGIN_LOCK_SECONDS}
+        _login_attempts[ip] = {'count': count, 'expires': now + LOGIN_LOCK_SECONDS, 'locked_until': now + LOGIN_LOCK_SECONDS}
         return jsonify({'error': f'密码错误 {LOGIN_MAX_FAILURES} 次，IP 已被锁定 24 小时'}), 429
 
-    _login_attempts[ip] = {'count': count, 'locked_until': 0}
+    _login_attempts[ip] = {'count': count, 'expires': now + LOGIN_LOCK_SECONDS, 'locked_until': 0}
     return jsonify({'error': f'密码错误，还剩 {LOGIN_MAX_FAILURES - count} 次机会'}), 403
 
 
@@ -181,15 +187,19 @@ def do_logout():
 # Microsoft To Do OAuth2 路由
 # ============================================================
 
-@app.route('/auth/microsoft')
+@app.post('/auth/microsoft')
 def auth_microsoft():
     """开始 Microsoft OAuth2 授权流程"""
     if not todo_integration.is_configured():
         return jsonify({'error': '请先在 config.py 中配置 MS_CLIENT_ID 和 MS_CLIENT_SECRET'}), 400
     state = token_urlsafe(32)
+    try:
+        auth_url = todo_integration.get_auth_url(state=state)
+    except todo_integration.TODO_ERRORS as exc:
+        app.logger.warning('Microsoft login unavailable (%s)', type(exc).__name__)
+        return jsonify(error='授权服务暂不可用，请稍后重试'), 502
     session['ms_auth'] = {'state': state, 'expires': time.time() + 600}
-    auth_url = todo_integration.get_auth_url(state=state)
-    return redirect(auth_url)
+    return jsonify(auth_url=auth_url)
 
 
 @app.route('/auth/callback')
@@ -202,7 +212,11 @@ def auth_callback():
             or not compare_digest(pending['state'].encode(), request.args.get('state', '').encode())
             or request.args.get('error') or not code):
         return '授权无效或已过期，请重新发起授权', 400
-    success, _ = todo_integration.acquire_token_by_code(code)
+    try:
+        success, _ = todo_integration.acquire_token_by_code(code)
+    except todo_integration.TODO_ERRORS as exc:
+        app.logger.warning('Microsoft authorization failed (%s)', type(exc).__name__)
+        return '授权服务暂不可用，请稍后重试', 502
     if not success:
         return '授权失败，请检查账户后重试', 400
     return redirect('/')
@@ -211,15 +225,13 @@ def auth_callback():
 @app.route('/api/ms-status', methods=['GET'])
 def ms_status():
     """返回 Microsoft To Do 连接状态"""
-    return jsonify({
-        'configured': todo_integration.is_configured(),
-        'connected': todo_integration.is_connected(),
-    })
+    return jsonify(todo_integration.connection_status())
 
 
 @app.route('/api/ms-disconnect', methods=['POST'])
 def ms_disconnect():
     """断开 Microsoft To Do 连接"""
+    session.pop('ms_auth', None)
     todo_integration.disconnect()
     return jsonify({'success': True})
 

@@ -29,6 +29,7 @@ def _save_cache(cache):
     if not cache.has_state_changed:
         return
     path = Path(config.MS_TOKEN_CACHE_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False)
     try:
         with tmp:
@@ -38,16 +39,28 @@ def _save_cache(cache):
         Path(tmp.name).unlink(missing_ok=True)
 
 
+class CacheError(ValueError):
+    """Existing credentials require explicit operator cleanup."""
+
+
 def _get_msal_app(cache=None):
     if cache is None:
         cache = msal.SerializableTokenCache()
         path = Path(config.MS_TOKEN_CACHE_PATH)
         try:
             contents = path.read_text(encoding='utf-8')
-        except FileNotFoundError:
-            contents = None
-        if contents is not None:
+            data = json.loads(contents)
+            if not isinstance(data, dict) or not isinstance(data.get('Account', {}), dict):
+                raise ValueError('Invalid cache structure')
+            if any(not isinstance(entry, dict) or not entry.get('home_account_id')
+                   for entry in data.get('Account', {}).values()):
+                raise ValueError('Invalid cached account')
             cache.deserialize(contents)
+        except FileNotFoundError:
+            logger.debug('Microsoft cache not yet created')
+        except (OSError, ValueError) as exc:
+            logger.warning('Microsoft cache unreadable (%s)', type(exc).__name__)
+            raise CacheError('请先断开异常缓存') from exc
     return msal.ConfidentialClientApplication(
         client_id=config.MS_CLIENT_ID,
         client_credential=config.MS_CLIENT_SECRET,
@@ -67,7 +80,7 @@ def is_configured():
 
 def get_auth_url(state=None):
     """生成 Microsoft 登录 URL"""
-    app = _get_msal_app()
+    app = _get_msal_app(msal.SerializableTokenCache())
     result = app.get_authorization_request_url(
         scopes=config.MS_SCOPES,
         redirect_uri=config.MS_REDIRECT_URI,
@@ -84,12 +97,16 @@ def acquire_token_by_code(code):
         code, scopes=config.MS_SCOPES, redirect_uri=config.MS_REDIRECT_URI,
     )
     accounts = app.get_accounts()
-    if "access_token" not in result or len(accounts) != 1:
+    if "access_token" not in result or len(accounts) != 1 or not accounts[0].get('home_account_id'):
+        logger.warning("Microsoft authorization rejected (token missing or invalid account)")
         return False, "授权失败"
     with _cache_lock:
-        previous = _get_msal_app().get_accounts()
+        try:
+            previous = _get_msal_app().get_accounts()
+        except CacheError:
+            return False, "请先断开异常缓存"
         if previous and (len(previous) != 1 or
-                         previous[0]['home_account_id'] != accounts[0]['home_account_id']):
+                         previous[0].get('home_account_id') != accounts[0]['home_account_id']):
             return False, "请先断开已有账户"
         _save_cache(cache)
     return True, None
@@ -98,7 +115,10 @@ def acquire_token_by_code(code):
 def get_access_token():
     """串行刷新，避免断开连接后旧缓存被写回。"""
     with _cache_lock:
-        app = _get_msal_app()
+        try:
+            app = _get_msal_app()
+        except CacheError:
+            return None
         accounts = app.get_accounts()
         if len(accounts) != 1:
             return None
@@ -111,7 +131,19 @@ def get_access_token():
 
 
 def is_connected():
-    return is_configured() and len(_get_msal_app().get_accounts()) == 1
+    return connection_status()['connected']
+
+
+def connection_status():
+    if not is_configured():
+        return dict(configured=False, connected=False, needs_reset=False)
+    with _cache_lock:
+        try:
+            accounts = _get_msal_app().get_accounts()
+        except CacheError:
+            return dict(configured=True, connected=False, needs_reset=True)
+    connected = len(accounts) == 1 and bool(accounts[0].get('home_account_id'))
+    return dict(configured=True, connected=connected, needs_reset=bool(accounts) and not connected)
 
 
 def disconnect():

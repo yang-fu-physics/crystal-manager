@@ -5,8 +5,8 @@
 function apiFetch(url, options = {}) {
     if (options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) {
         if (new URL(url, location.href).origin !== location.origin) throw new Error('Invalid origin');
-        options = {...options, mode: 'same-origin',
-            headers: {...options.headers, 'X-Crystal-Request': '1'}};
+        const headers = options.headers instanceof Headers ? Object.fromEntries(options.headers) : options.headers;
+        options = {...options, mode: 'same-origin', headers: {...headers, 'X-Crystal-Request': '1'}};
     }
     return fetch(url, options);
 }
@@ -98,7 +98,7 @@ const translations = {
             sortByDate: "按时间排序", sortManual: "手动排序", reorderSaved: "排序已保存", reorderFailed: "保存排序失败",
             editOrder: "✏️ 编辑顺序", doneOrder: "✅ 完成排序"
         },
-        msTodo: { connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
+        msTodo: { reset: "重置异常的 To Do 连接", connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
     },
     en: {
         classification: {
@@ -172,7 +172,7 @@ const translations = {
             sortByDate: "Sort by Date", sortManual: "Manual Sort", reorderSaved: "Sort order saved", reorderFailed: "Failed to save sort order",
             editOrder: "✏️ Edit Order", doneOrder: "✅ Done"
         },
-        msTodo: { connect: "Connect To Do", connected: "Connected", disconnect: "Disconnect To Do", notConfigured: "Please configure MS_CLIENT_ID in config.py", confirmDisconnect: "Disconnect Microsoft To Do?" }
+        msTodo: { reset: "Reset invalid To Do connection", connect: "Connect To Do", connected: "Connected", disconnect: "Disconnect To Do", notConfigured: "Please configure MS_CLIENT_ID in config.py", confirmDisconnect: "Disconnect Microsoft To Do?" }
     }
 };
 
@@ -2761,7 +2761,7 @@ async function checkMsStatus() {
         } else {
             btn.classList.remove('ms-connected', 'ms-not-configured');
             icon.textContent = '📋';
-            label.textContent = t('msTodo.connect');
+            label.textContent = t(data.needs_reset ? 'msTodo.reset' : 'msTodo.connect');
         }
     } catch (e) {
         console.error('检查 MS To Do 状态失败', e);
@@ -2778,16 +2778,19 @@ async function handleMsTodo() {
             return;
         }
 
-        if (data.connected) {
+        if (data.connected || data.needs_reset) {
             // 已连接，提供断开选项
             if (confirm(t('msTodo.confirmDisconnect'))) {
-                await apiFetch('/api/ms-disconnect', { method: 'POST' });
+                const result = await apiFetch('/api/ms-disconnect', { method: 'POST' });
+                if (!result.ok) throw new Error('Disconnect failed');
                 showToast(t('msTodo.disconnect'), 'info');
                 checkMsStatus();
             }
         } else {
             // 未连接，开始授权
-            window.location.href = '/auth/microsoft';
+            const result = await apiFetch('/auth/microsoft', {method: 'POST'});
+            if (!result.ok) throw new Error('Authorization failed');
+            window.location.href = (await result.json()).auth_url;
         }
     } catch (e) {
         showToast('Microsoft To Do 操作失败', 'error');

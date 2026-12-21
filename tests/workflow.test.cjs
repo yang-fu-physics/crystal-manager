@@ -29,6 +29,8 @@ test('browser writes preserve request headers and stay on origin', async t => {
     assert.equal(options.headers['If-Match'], 'v1');
     assert.equal(options.headers['X-Crystal-Request'], '1');
     assert.equal(options.mode, 'same-origin');
+    const wrapped = w.apiFetch('/api/samples', {method: 'POST', headers: new w.Headers({'If-Match': 'v2'})});
+    assert.equal(wrapped.headers['if-match'], 'v2');
     assert.throws(() => w.apiFetch('https://other.test/', {method: 'POST'}));
 });
 
