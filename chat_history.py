@@ -17,10 +17,10 @@ REVIEW_ID = '0' * 32
 PAGE_BATCHES = 5
 
 
-def review_summary(conn):
+def review_summary(conn, now):
     count = conn.execute(
         "SELECT count(*) FROM chat_messages WHERE conversation_id=? AND state='pending' AND proposal_expires>?",
-        (REVIEW_ID, time.time())).fetchone()[0]
+        (REVIEW_ID, now)).fetchone()[0]
     return {'external_review': True, 'pending_count': count}
 
 
@@ -29,11 +29,11 @@ def list_conversations():
         rows = [dict(row) for row in conn.execute(
             'SELECT * FROM chat_conversations ORDER BY id=? DESC, updated_at DESC, rowid DESC', (REVIEW_ID,))]
         if rows and rows[0]['id'] == REVIEW_ID:
-            rows[0].update(review_summary(conn))
+            rows[0].update(review_summary(conn, time.time()))
         return rows
 
 
-def review_page(conn, conversation, batch):
+def review_page(conn, conversation, batch, now):
     # Each atomic submission inserts a user heading followed by its cards.
     # Use heading IDs as stable cursors, keeping even ten-card batches intact.
     headers = "SELECT rowid, id FROM chat_messages WHERE conversation_id=? AND role='user'"
@@ -45,10 +45,12 @@ def review_page(conn, conversation, batch):
         headers += ' AND rowid<=?'
         args.append(anchor['rowid'])
     rows = conn.execute(headers + ' ORDER BY rowid DESC LIMIT ?', (*args, PAGE_BATCHES + 1)).fetchall()
+    if not rows:
+        raise NotFound('审核批次不存在')
     newer = conn.execute(
         "SELECT rowid, id FROM chat_messages WHERE conversation_id=? AND role='user' AND rowid>? "
         "ORDER BY rowid LIMIT ?", (REVIEW_ID, rows[0]['rowid'], PAGE_BATCHES)).fetchall()
-    conversation.update(review_summary(conn), older=rows[-1]['id'] if len(rows) > PAGE_BATCHES else None,
+    conversation.update(review_summary(conn, now), older=rows[-1]['id'] if len(rows) > PAGE_BATCHES else None,
                         newer=newer[-1]['id'] if newer else None, batch_id=rows[0]['id'])
     query = 'SELECT * FROM chat_messages WHERE conversation_id=? AND rowid>=?'
     bounds = [REVIEW_ID, rows[:PAGE_BATCHES][-1]['rowid']]
@@ -66,8 +68,9 @@ def get_conversation(conversation_id, *, batch=None):
         if row is None:
             raise NotFound('会话不存在')
         conversation = dict(row)
+        now = time.time()
         if conversation_id == REVIEW_ID:
-            messages = review_page(conn, conversation, batch)
+            messages = review_page(conn, conversation, batch, now)
         else:
             if batch is not None:
                 raise BadRequest('普通会话没有审核批次')
@@ -85,7 +88,6 @@ def get_conversation(conversation_id, *, batch=None):
                 })
     finally:
         conn.close()
-    now = time.time()
     for message in messages:
         message['proposal'] = json.loads(message['proposal']) if message['proposal'] is not None else None
         message['can_confirm'] = message['state'] == 'pending' and message['proposal_expires'] > now
@@ -175,6 +177,8 @@ def model_messages(conversation, content):
 
 
 def append_turn(conversation, content, result, images=()):
+    if conversation['id'] == REVIEW_ID:
+        raise Conflict('外部审核会话仅供审核')
     conn = models.get_db()
     now = config.get_local_now().isoformat()
     try:
@@ -253,7 +257,7 @@ def transition(message, expected, state, *, undo_token=None, outcome='', conn=No
                                 (message['conversation_id'],)).fetchone()['revision']
         version = {'revision': revision, 'updated_at': updated_at}
         if message['conversation_id'] == REVIEW_ID:
-            version.update(review_summary(conn))
+            version.update(review_summary(conn, time.time()))
         return version
 
 

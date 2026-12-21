@@ -175,6 +175,8 @@ def test_review_queue_is_not_a_chat_and_cannot_be_deleted(client, writer):
     queued = client.post('/api/proposals', headers=writer, json={'operations': [CREATE]}).json
     path = '/api/chat/conversations/' + queued['conversation_id']
     inbox = client.get(path).json
+    with pytest.raises(chat_history.Conflict):
+        chat_history.append_turn(inbox, 'normal', {'reply': 'answer', 'proposals': []})
     assert client.post('/api/chat', json={'conversation_id': inbox['id'], 'revision': inbox['revision'],
                                          'message': 'ordinary chat'}).status_code == 409
     assert client.delete(path, json={'revision': inbox['revision']}).status_code == 409

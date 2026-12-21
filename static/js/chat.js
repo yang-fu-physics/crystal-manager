@@ -624,7 +624,7 @@ async function initializeChat(reviewId, batch) {
         try {
             await loadChatConversation(reviewId, batch);
         } catch (error) {
-            if (error.status !== 404) throw error;
+            if (error.status !== 404 && !(batch && error.status === 400)) throw error;
             await loadAvailableChatConversation(previousId || localStorage.getItem('crystal-chat-conversation'));
             appendChatMessage('assistant', error.message, true);
             return;
@@ -731,7 +731,10 @@ chatDelete.addEventListener('click', async () => {
         await loadAvailableChatConversation(null);
     } catch (error) {
         appendChatMessage('assistant', error.message, true);
-    } finally { setChatBusy(false); if (chatConversation) chatInput.focus(); }
+    } finally {
+        setChatBusy(false);
+        if (chatConversation) (chatConversation.external_review ? chatConversations : chatInput).focus({preventScroll: true});
+    }
 });
 chatPanel.addEventListener('keydown', event => {
     if (event.key === 'Escape') setChatOpen(false);

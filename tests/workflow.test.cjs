@@ -27,10 +27,11 @@ test('deleted review links restore a usable chat and same-tab review links load 
     const el = id => w.document.getElementById('aiChat' + id);
     const missing = 'a'.repeat(32), previous = 'b'.repeat(32), review = 'c'.repeat(32);
     const conversations = [review, previous].map(id => ({id, updated_at: '2026-12-01T12:00', messages: []}));
-    w.history.replaceState(null, '', '/?lang=zh#review=' + missing);
+    w.history.replaceState(null, '', '/?lang=zh#review=' + previous + '&batch=' + missing);
     w.localStorage.setItem('crystal-chat-conversation', previous);
     let release;
     w.fetch = async url => {
+        if (url.includes('?batch=')) return {ok: false, status: 400, json: async () => ({error: '普通会话没有审核批次'})};
         if (url.endsWith('/' + missing)) return {ok: false, status: 404, json: async () => ({error: '会话不存在'})};
         if (url.endsWith('/' + review)) await new Promise(resolve => { release = resolve; });
         return {ok: true, json: async () => url.endsWith('/conversations') ? conversations :
@@ -42,7 +43,7 @@ test('deleted review links restore a usable chat and same-tab review links load 
     assert.equal(w.location.hash, '');
     assert.equal(w.location.search, '?lang=zh');
     assert.equal(el('Conversations').value, previous);
-    assert.match(el('Messages').textContent, /会话不存在/);
+    assert.match(el('Messages').textContent, /普通会话没有审核批次/);
     for (const id of ['Input', 'Send', 'Delete', 'Attach']) assert.equal(el(id).disabled, false, id);
 
     async function follow(id) {
@@ -54,6 +55,7 @@ test('deleted review links restore a usable chat and same-tab review links load 
     el('Input').value = 'draft';
     await follow(missing);
     assert.equal(el('Input').value, 'draft');
+    assert.match(el('Messages').textContent, /会话不存在/);
     el('Close').click();
     await follow(review);
     assert.equal(el('Panel').hidden, false);

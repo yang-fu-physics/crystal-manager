@@ -75,7 +75,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
 完整 Schema 与边界见 [references/api-and-limits.md](./references/api-and-limits.md)：
 
 1. **载荷二选一**：`POST /api/proposals` 顶层键只能是 `{"operations": [...]}` **或** `{"family_note": {...}}`，禁止混发或附带多余顶层键。
-2. **样品批处理限制**：每批 **1–10 个不重复 `sample_id`**；校验原子生效（任一项无效整批拒绝，不建会话）；每项键严格为 `{"operation", "sample_id", "changes"}`，且 `update` 至少改变 1 个字段。
+2. **样品批处理限制**：每批 **1–10 个不重复 `sample_id`**；校验原子生效（任一项无效整批拒绝，不追加审核批次）；每项键严格为 `{"operation", "sample_id", "changes"}`，且 `update` 至少改变 1 个字段。
 3. **202 ≠ 已写入 & 30 分钟过期**：成功返回 `HTTP 202`（`state: "pending"`, `saved: false`, `review_url: "/#review=..."`）。每次提交会在置顶的「外部 AI · 修改审核」中追加一批，保留完整 `review_url` 以定位该批次。新批次不覆盖旧卡片，但所有待确认卡 **30 分钟后过期**。
 4. **分类三态与上限**：
    - `family`：字符串 ≤ **120** 字符，`""` 清空，**`"unclassified"` 为保留值禁止写入**。
