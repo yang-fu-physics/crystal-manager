@@ -89,6 +89,9 @@ cp config.py.example config.py
 ```python
 LOGIN_PASSWORD = "your-password"                # 登录密码
 APP_PORT = 5000                                 # 服务端口
+APP_HOST = "127.0.0.1"
+APP_THREADS = 16
+TRUSTED_PROXY = None                            # 仅信任明确配置的反代
 TIMEZONE_OFFSET_HOURS = 8                       # 系统时区偏移量 (如北京时间为 8)
 OPENAI_API_KEY = "sk-your-api-key"              # EDX 识别与手动翻译用 API Key
 OPENAI_BASE_URL = "https://api.openai.com/v1/"  # 代理地址

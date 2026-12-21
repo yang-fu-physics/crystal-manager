@@ -281,6 +281,7 @@ async function readChatReply(options, onEvent) {
         ...options, headers: {...options.headers, Accept: 'application/x-ndjson'},
     });
     if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
+        if (response.status === 413) throw new Error(currentLang === 'zh' ? '上传内容超过服务器大小限制' : 'Upload exceeds server limit');
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
         return data.conversation;

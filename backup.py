@@ -27,7 +27,8 @@ def _backup_guard():
     """串行化线程和命令行进程对同一恢复链的更新。"""
     with _backup_mutex:
         os.makedirs(config.BACKUP_FOLDER, mode=0o700, exist_ok=True)
-        with open(os.path.join(config.BACKUP_FOLDER, ".backup.lock"), "a+b") as lock:
+        fd = os.open(os.path.join(config.BACKUP_FOLDER, ".backup.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "r+b") as lock:
             if os.name == "nt":
                 import msvcrt
                 if os.fstat(lock.fileno()).st_size == 0:
@@ -37,6 +38,7 @@ def _backup_guard():
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
+                os.fchmod(lock.fileno(), 0o600)
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 yield
@@ -56,11 +58,13 @@ def _load_manifest():
 
 
 def _save_manifest(manifest):
-    temporary = MANIFEST_PATH + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as stream:
-        json.dump(manifest, stream, ensure_ascii=False, indent=2)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, MANIFEST_PATH)
+    stream = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=config.BACKUP_FOLDER, delete=False)
+    try:
+        with stream:
+            json.dump(manifest, stream, ensure_ascii=False, indent=2)
+        os.replace(stream.name, MANIFEST_PATH)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
 
 
 def list_backups():
@@ -82,6 +86,9 @@ def list_full_backups():
 def _copy_database(source, destination):
     # 整库快照：样品、聊天会话/消息、确认及撤销状态均包含在内。
     with closing(sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro", uri=True)) as src:
+        if os.name == 'posix':
+            Path(destination).touch(mode=0o600, exist_ok=True)
+            os.chmod(destination, 0o600)
         with closing(sqlite3.connect(destination)) as dst:
             with dst:
                 src.backup(dst)
@@ -124,6 +131,13 @@ def _check_attachments(database, files, *, source_root=None, restore_root=None):
             for (image_id,) in conn.execute("SELECT id FROM chat_images"):
                 if f"_chat_images/{image_id}.jpg" not in files:
                     raise ValueError(f"备份缺少聊天图片: {image_id}")
+
+
+def _protect_tree(root):
+    if os.name == 'posix':
+        os.chmod(root, 0o700)
+        for path in Path(root).rglob('*'):
+            path.chmod(0o700 if path.is_dir() else 0o600)
 
 
 def _backup_files(destination, previous):
@@ -177,9 +191,13 @@ def _write_full_backup():
                 "upload_root": root.resolve().as_posix(),
                 "format_version": 2, "kind": "full", "timestamp": timestamp, "files": files,
             }, ensure_ascii=False))
-        _save_manifest({"format_version": 2, "base_full": name, "last_incremental": None, "files": files})
         os.chmod(archive, 0o600)
         os.replace(archive, target)
+        try:
+            _save_manifest({"format_version": 2, "base_full": name, "last_incremental": None, "files": files})
+        except OSError:
+            os.replace(target, archive)
+            raise
     _prune_old_full_backups()
     logger.info("完整备份完成: %s（含所有数据库表及上传文件）", name)
     return str(target)
@@ -217,8 +235,13 @@ def run_backup():
             }
             with open(Path(temporary, "backup_info.json"), "w", encoding="utf-8") as stream:
                 json.dump(info, stream, ensure_ascii=False, indent=2)
-            _save_manifest({**manifest, "last_incremental": timestamp, "files": files})
+            _protect_tree(temporary)
             os.replace(temporary, target)
+            try:
+                _save_manifest({**manifest, "last_incremental": timestamp, "files": files})
+            except OSError:
+                os.replace(target, temporary)
+                raise
         _prune_old_backups()
         logger.info("增量备份完成: %s（新增 %s，修改 %s，删除 %s）", timestamp, added, updated, len(deleted))
         return str(target)
@@ -327,7 +350,7 @@ def restore_backup(timestamp=None, target_upload_dir=None, target_db_path=None, 
         database.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".crystal-restore-", dir=uploads.parent) as temporary:
             staged_uploads = Path(temporary, "uploads")
-            staged_uploads.mkdir()
+            staged_uploads.mkdir(mode=0o700)
             staged_db = Path(temporary, "db.sqlite")
             info = {}
             with zipfile.ZipFile(Path(config.FULL_BACKUP_FOLDER, plan["full_backup"])) as archive:
@@ -371,6 +394,7 @@ def restore_backup(timestamp=None, target_upload_dir=None, target_db_path=None, 
                 for file in staged_uploads.rglob("*") if file.is_file()
             }, source_root=info.get("upload_root"), restore_root=uploads)
             # 临时目录与 uploads 同卷；保留原目录，数据库恢复失败时还原文件。
+            _protect_tree(staged_uploads)
             old_uploads = Path(temporary, "previous-uploads")
             had_uploads = uploads.exists()
             if had_uploads:
@@ -428,3 +452,5 @@ def start_scheduler():
 
 def stop_scheduler():
     _stop_event.set()
+    if _scheduler_thread:
+        _scheduler_thread.join()

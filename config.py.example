@@ -27,6 +27,9 @@ def get_local_now() -> datetime:
 LOGIN_PASSWORD = "your-password-here"  # 修改为你自己的密码
 SECRET_KEY = "change-me-to-a-random-string"  # Flask session 密钥
 APP_PORT = 5000  # 服务端口
+APP_HOST = "127.0.0.1"  # 同机反代使用回环地址
+APP_THREADS = 16  # 生产模式，长时间 AI 请求会占用工作线程
+TRUSTED_PROXY = None  # 仅在受控单层反代覆盖 X-Forwarded-For 后设置其固定 IP
 
 # 外部只读接口允许查询样品、下载附件和读取当前体系研究记录。用 secrets.token_urlsafe(32) 生成令牌，字符串空值表示关闭。
 # 请求头使用 Authorization: Bearer <令牌>。
@@ -53,8 +56,6 @@ AI_CHAT_MODEL = "gpt-4o"
 # ============================================================
 # 数据库 & 文件存储
 # ============================================================
-# 本机或同机反代使用回环地址。只有受控内网直连时才改为指定网卡地址。
-APP_HOST = "127.0.0.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATABASE_PATH = os.path.join(BASE_DIR, "crystal_samples.db")
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
@@ -73,5 +74,5 @@ FULL_BACKUP_INTERVAL_HOURS = 168
 FULL_BACKUP_KEEP_COUNT = 10
 
 # 确保上传和备份目录存在
-for folder in [PHOTO_FOLDER, EDX_FOLDER, DATA_FOLDER, BACKUP_FOLDER, FULL_BACKUP_FOLDER]:
+for folder in [UPLOAD_FOLDER, PHOTO_FOLDER, EDX_FOLDER, DATA_FOLDER, BACKUP_FOLDER, FULL_BACKUP_FOLDER]:
     os.makedirs(folder, mode=0o700, exist_ok=True)

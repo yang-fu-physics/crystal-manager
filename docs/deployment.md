@@ -25,3 +25,9 @@ Run as a dedicated user with `umask 077` or equivalent ACLs. Review existing per
 Use pip-tools on a matching build platform to create and archive a reviewed lock file with hashes using the commands above. Verify installation with pip check and regression tests. Review the bundled frontend libraries separately from weekly pip updates.
 
 [Flask deployment with Waitress](https://flask.palletsprojects.com/en/stable/deploying/waitress/) · [Waitress settings](https://docs.pylonsproject.org/projects/waitress/en/stable/arguments.html)
+
+## 反代和并发 / Proxy and concurrency
+
+生产模式默认使用 16 个线程，可用 `APP_THREADS` 调整。长时间 AI 请求会各占一个线程。单层同机反代须先用 `proxy_set_header X-Forwarded-For $remote_addr;` 覆盖来访头，再设置 `TRUSTED_PROXY = "127.0.0.1"`。不使用受控反代时保持 `None`。Nginx 设置 `client_max_body_size 100m;`，应用请求上限为 100 MiB，包括 multipart 开销。升级时为 `SECRET_KEY` 独立生成至少 32 个字符，HTTPS 部署启用 `SESSION_COOKIE_SECURE = True`。停机时等待在途备份结束。
+
+Production uses 16 worker threads by default. Set `APP_THREADS` to allow room for long AI requests. For a single trusted local proxy, overwrite the incoming header with `proxy_set_header X-Forwarded-For $remote_addr;` before setting `TRUSTED_PROXY = "127.0.0.1"`. Otherwise leave it unset. Use `client_max_body_size 100m;` in Nginx. The 100 MiB application limit includes multipart overhead. Generate an independent random `SECRET_KEY` of at least 32 characters and enable `SESSION_COOKIE_SECURE = True` on HTTPS. Allow running backups to finish at shutdown.

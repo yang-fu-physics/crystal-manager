@@ -89,6 +89,9 @@ Then edit `config.py`:
 ```python
 LOGIN_PASSWORD = "your-password"                # Login password
 APP_PORT = 5000                                 # Server port
+APP_HOST = "127.0.0.1"
+APP_THREADS = 16
+TRUSTED_PROXY = None                            # Only trust a known reverse proxy
 TIMEZONE_OFFSET_HOURS = 8                       # Timezone offset (e.g. 8 for CST)
 OPENAI_API_KEY = "sk-your-api-key"              # API Key for EDX recognition and manual translation
 OPENAI_BASE_URL = "https://api.openai.com/v1/"  # Reverse proxy / base URL
