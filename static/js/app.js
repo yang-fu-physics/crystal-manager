@@ -2039,6 +2039,7 @@ function renderPhotos(photos) {
         return `
             <div class="photo-item" data-preview="${src}">
                 <img src="${thumbSrc}" alt="${escapeHtml(p.filename)}" loading="lazy">
+                <a class="original-download" href="${src}" download title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
                 <button class="photo-delete" onclick="event.stopPropagation(); deleteAttachment('photos', ${p.id})" title="删除">×</button>
             </div>
         `;
@@ -2063,22 +2064,15 @@ function renderXrd(xrdImages) {
             return `
                 <div class="photo-item xrd-item" data-preview="${src}">
                     <img src="${src}" alt="${escapeHtml(filename)}" loading="lazy">
+                    <a class="original-download" href="${src}" download title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
                     <button class="photo-delete" onclick="event.stopPropagation(); deleteAttachment('xrd', ${p.id})" title="删除">×</button>
                 </div>
             `;
         } else {
             // For non-image files (e.g. .raw, .csv), render as a file box
-            const isPdf = ext === 'pdf';
             return `
                 <div class="photo-item file-preview-item" title="${escapeHtml(filename)}">
-                    ${isPdf ? `<a href="${src}" target="_blank" class="file-preview-open" title="打开">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                            <polyline points="15 3 21 3 21 9"></polyline>
-                            <line x1="10" y1="14" x2="21" y2="3"></line>
-                        </svg>
-                    </a>` : ''}
-                    <a href="${src}" download="${escapeHtml(filename)}" target="_blank" class="file-preview-link">
+                    <a href="${src}" download="${escapeHtml(filename)}" class="file-preview-link">
                         <div class="file-preview-icon">📄</div>
                         <div class="file-preview-name">${escapeHtml(filename)}</div>
                     </a>
@@ -2200,6 +2194,7 @@ function renderEdxList(edxImages) {
                 <div class="edx-content">
                     <div class="edx-image" data-preview="${src}">
                         <img src="${thumbSrc}" alt="${escapeHtml(edx.filename)}" loading="lazy">
+                        <a class="original-download" href="${src}" download title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
                     </div>
                     <div class="edx-table-container" id="edxTable_${edx.id}">
                         ${tableHtml}
@@ -2268,15 +2263,6 @@ function renderDataFiles(files) {
                 </div>
             </div>
             <div class="file-actions">
-                ${(f.filename || '').toLowerCase().endsWith('.pdf') ? `
-                <a href="${getUploadUrl(f.filepath)}" target="_blank" class="file-action-btn" title="打开">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
-                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                        <polyline points="15 3 21 3 21 9"></polyline>
-                        <line x1="10" y1="14" x2="21" y2="3"></line>
-                    </svg>
-                </a>
-                ` : ''}
                 <a href="${getUploadUrl(f.filepath)}" download="${escapeHtml(f.filename)}" class="file-action-btn" title="下载">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -2311,15 +2297,6 @@ function renderOtherFiles(files) {
                 </div>
             </div>
             <div class="file-actions">
-                ${(f.filename || '').toLowerCase().endsWith('.pdf') ? `
-                <a href="${getUploadUrl(f.filepath)}" target="_blank" class="file-action-btn" title="打开">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
-                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-                        <polyline points="15 3 21 3 21 9"></polyline>
-                        <line x1="10" y1="14" x2="21" y2="3"></line>
-                    </svg>
-                </a>
-                ` : ''}
                 <a href="${getUploadUrl(f.filepath)}" download="${escapeHtml(f.filename)}" class="file-action-btn" title="下载">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -2344,6 +2321,7 @@ function renderOtherFiles(files) {
 async function recognizeEdx(edxId, btn) {
     const tableContainer = document.getElementById(`edxTable_${edxId}`);
     const originalBtnText = btn.innerHTML;
+    const previousTable = Array.from(tableContainer.childNodes);
 
     // Capture the sample ID to detect navigation during long-running AI recognition
     const recognizingForSampleId = currentSampleId;
@@ -2396,8 +2374,8 @@ async function recognizeEdx(edxId, btn) {
     } catch (e) {
         // Only update DOM if still on the same sample
         const currentTableContainer = document.getElementById(`edxTable_${edxId}`);
-        if (currentSampleId === recognizingForSampleId && currentTableContainer) {
-            currentTableContainer.innerHTML = buildEdxTableHtml(null);
+        if (currentSampleId === recognizingForSampleId && currentTableContainer === tableContainer) {
+            tableContainer.replaceChildren(...previousTable);
         }
         showToast(e.message, 'error');
     } finally {
@@ -2472,7 +2450,7 @@ function getUploadUrl(filepath) {
     // Example: C:\...\uploads\photos\xxx.jpg -> /uploads/photos/xxx.jpg
     if (!filepath) return '';
     const path = filepath.replace(/\\/g, '/');
-    const start = path.indexOf('/uploads/');
+    const start = path.lastIndexOf('/uploads/');
     if (start < 0) return '';
     const parts = path.slice(start + '/uploads/'.length).split('/');
     if (parts.some(part => !part || part === '.' || part === '..')) return '';
@@ -2488,6 +2466,7 @@ function escapeHtml(str) {
 
 document.addEventListener('click', event => {
     const preview = event.target.closest('[data-preview]');
+    if (event.target.closest('a[download]')) return;
     if (preview?.dataset.preview) openModal(preview.dataset.preview);
 });
 

@@ -1086,7 +1086,7 @@ input[type="datetime-local"]:focus {
     cursor: default;
 }
 
-.file-preview-open {
+.original-download {
     position: absolute;
     top: 6px;
     left: 6px;
@@ -1096,17 +1096,14 @@ input[type="datetime-local"]:focus {
     border: none;
     border-radius: 50%;
     color: white;
-    display: none;
+    display: flex;
     align-items: center;
     justify-content: center;
+    text-decoration: none;
     transition: var(--transition);
 }
 
-.file-preview-item:hover .file-preview-open {
-    display: flex;
-}
-
-.file-preview-open:hover {
+.original-download:hover {
     background: var(--accent);
     transform: scale(1.1);
 }
@@ -1212,6 +1209,7 @@ input[type="datetime-local"]:focus {
 }
 
 .edx-image {
+    position: relative;
     border-radius: var(--radius-sm);
     overflow: hidden;
     cursor: pointer;

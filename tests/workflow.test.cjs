@@ -662,3 +662,18 @@ test('attachment names and EDX values remain text', async t => {
     assert.equal(table.querySelector('td:last-child').textContent, '<1> & <b>');
     assert.equal(table.querySelector('b'), null);
 });
+
+
+test('failed EDX recognition retains the table and original download', async t => {
+    const w = await openEditor(t);
+    assert.equal(w.getUploadUrl('/uploads/project/uploads/D/scan.dat'), '/uploads/D/scan.dat');
+    const table = w.document.createElement('div');
+    table.id = 'edxTable_42';
+    table.textContent = 'Fe 10%';
+    w.document.body.append(table);
+    w.fetch = async () => ({ok: false, json: async () => ({error: 'offline'})});
+    await w.recognizeEdx(42, w.document.createElement('button'));
+    assert.equal(table.textContent, 'Fe 10%');
+    w.renderPhotos([{id: 7, filename: 'photo.png', filepath: '/uploads/D/photo.png'}]);
+    assert.equal(w.document.querySelector('.original-download').getAttribute('href'), '/uploads/D/photo.png');
+});
