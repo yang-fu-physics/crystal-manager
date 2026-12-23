@@ -16,11 +16,12 @@ def test_single_process_entrypoint(monkeypatch, production):
     monkeypatch.setattr(routes.models, "init_db", lambda: events.append("db"))
     monkeypatch.setattr(backup, "start_scheduler", lambda: events.append("backup"))
     server = Mock()
+    server.create_server.return_value.close.side_effect = lambda: events.append("close")
     monkeypatch.setitem(sys.modules, "waitress", server)
     monkeypatch.setattr(routes.app, "run", server.dev)
     monkeypatch.setattr(backup, "stop_scheduler", lambda: events.append("stop"))
     routes.start_server(production=production)
-    assert events == ["db", "backup", "stop"]
+    assert events == (["db", "backup", "close", "stop"] if production else ["db", "backup", "stop"])
     if production:
         server.create_server.assert_called_once_with(routes.app, host="127.0.0.1", port=5000,
                                             threads=16, clear_untrusted_proxy_headers=True,
@@ -88,3 +89,11 @@ def test_cli_mode(monkeypatch, args):
     monkeypatch.setattr(sys, 'argv', ['app.py', *args])
     routes.main()
     start.assert_called_once_with(production=bool(args))
+
+
+@pytest.mark.parametrize('proxy', [True, False, 1, 2130706433])
+def test_trusted_proxy_requires_an_address_string(monkeypatch, proxy):
+    monkeypatch.setattr(routes.models, 'init_db', Mock())
+    monkeypatch.setattr(test_config, 'TRUSTED_PROXY', proxy, raising=False)
+    with pytest.raises(ValueError, match='TRUSTED_PROXY'):
+        routes.start_server(production=True)

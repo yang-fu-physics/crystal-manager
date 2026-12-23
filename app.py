@@ -1752,6 +1752,8 @@ def start_server(*, production):
         proxy = getattr(config, 'TRUSTED_PROXY', None)
         options = {}
         if proxy is not None:
+            if not isinstance(proxy, str):
+                raise ValueError('TRUSTED_PROXY must be an IP address string or None')
             options = dict(trusted_proxy=str(ip_address(proxy)), trusted_proxy_count=1,
                            trusted_proxy_headers={'x-forwarded-for'})
         threads = getattr(config, 'APP_THREADS', 16)
@@ -1767,9 +1769,11 @@ def start_server(*, production):
         else:
             app.run(debug=False, use_reloader=False, host=host, port=port)
     finally:
-        _backup_module.stop_scheduler()
-        if production:
-            server.close()
+        try:
+            if production:
+                server.close()
+        finally:
+            _backup_module.stop_scheduler()
 
 
 def main():
