@@ -71,7 +71,8 @@ const chatCopy = {
     },
 };
 const chatFields = {
-    family: ['材料体系', 'Family'], dopants: ['掺杂元素', 'Dopants'], tags: ['自定义标签', 'Tags'],
+    family: ['材料体系', 'Family'], parent_compound: ['母体化合物', 'Parent Compound'],
+    dopants: ['掺杂元素', 'Dopants'], tags: ['自定义标签', 'Tags'],
     target_product: ['目标产物', 'Target product'], status: ['状态', 'Status'],
     growth_method: ['生长方法', 'Growth method'], actual_product: ['实际产物', 'Actual product'],
     growth_process: ['生长流程（中文）', 'Growth procedure (Chinese)'], growth_process_en: ['生长流程（英文）', 'Growth procedure (English)'],

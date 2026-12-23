@@ -20,6 +20,10 @@ python3 scripts/crystal_api.py check-token
 # 列出所有尚未归类材料体系的样品
 python3 scripts/crystal_api.py samples --family unclassified
 
+# 跨体系查母体，或限定到一个体系并筛出未指定母体的样品
+python3 scripts/crystal_api.py samples --parent-compound FeSe
+python3 scripts/crystal_api.py samples --family FeSe --parent-compound unclassified
+
 # 查 FeSe 体系下所有 Te 掺杂样品（自动包含单掺与 Te+S 共掺）
 python3 scripts/crystal_api.py samples --family FeSe --dopant Te
 
@@ -93,6 +97,7 @@ curl --fail "$CRYSTAL_MANAGER_URL/api/families/FeSe" \
       "sample_id": "DEMO-001",
       "changes": {
         "family": "FeSe",
+        "parent_compound": "FeSe",
         "dopants": []
       }
     },

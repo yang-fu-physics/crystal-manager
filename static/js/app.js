@@ -32,6 +32,14 @@ const translations = {
     zh: {
         classification: {
             family: "材料体系",
+            parent: "母体化合物", allParents: "全部母体", unspecified: "未指定", optional: "选填",
+            useTarget: "填入目标产物", checkParent: "体系已更改，请核对母体化合物。",
+            compactDoping: "按掺杂状态筛选",
+            invalidParent: "母体化合物最多 120 个字符，不能使用保留值 unclassified。",
+            manageParents: "管理母体", editParent: "编辑母体化合物",
+            parentHint: "输入新名称，或选择同体系已有母体进行合并。", confirmParent: "确认{0}母体化合物？",
+            parentScope: "仅更新 {0} 体系中的 {1} 个样品。研究记录和其他体系保持不变。",
+            parentConflict: "母体或样品范围已变化，请重新核对。",
             dopants: "掺杂元素",
             tags: "自定义标签",
             enterFamily: "选择或输入新体系",
@@ -106,6 +114,14 @@ const translations = {
     en: {
         classification: {
             family: "Family",
+            parent: "Parent compound", allParents: "All parents", unspecified: "Unspecified", optional: "Optional",
+            useTarget: "Use target", checkParent: "Family changed. Please check the parent compound.",
+            compactDoping: "Filter by doping status",
+            invalidParent: "Use at most 120 characters for the parent compound. The name unclassified is reserved.",
+            manageParents: "Manage parents", editParent: "Edit parent compound",
+            parentHint: "Enter a new name or merge into an existing parent in this family.", confirmParent: "Confirm parent compound change · {0}?",
+            parentScope: "Update {1} samples in {0} only. Other families and the journal stay unchanged.",
+            parentConflict: "Parents or sample membership changed. Please review again.",
             dopants: "Dopants",
             tags: "Tags",
             enterFamily: "Select or enter a family",
@@ -362,12 +378,14 @@ const modalCloseBtn = document.getElementById('modalCloseBtn');
 
 // Classification controls share the same saved list used by the sidebar.
 const familyInput = document.getElementById('family');
+const parentInput = document.getElementById('parentCompound');
+const parentButton = document.getElementById('byParent');
 const undopedButton = document.getElementById('undoped');
 const familyButton = document.getElementById('byFamily');
 const dopantButton = document.getElementById('byDopant');
 const filterMenu = document.getElementById('classificationMenu');
 const familyDialog = document.getElementById('familyDialog');
-let familyFilter = '', dopantFilter = '';
+let familyFilter = '', parentFilter = '', dopantFilter = '';
 let menuAnchor;
 let catalog = [];
 let listRequest = 0;
@@ -405,8 +423,16 @@ function renderChips() {
     }
 }
 
-function fillClassification({family = '', dopants = null, tags = []}) {
+function suggestParents() {
+    const family = familyInput.value.trim();
+    const names = new Set(catalog.filter(s => s.family === family && s.parent_compound).map(s => s.parent_compound));
+    document.getElementById('parentOptions').replaceChildren(...Array.from(names, v => new Option(v, v)));
+}
+
+function fillClassification({family = '', parent_compound = '', dopants = null, tags = []}) {
     familyInput.value = family;
+    parentInput.value = parent_compound;
+    suggestParents();
     journal.sampleLink();
     chipValues = {dopants: dopants && [...dopants], tags: [...tags]};
     document.getElementById('dopants').value = '';
@@ -437,10 +463,11 @@ function byFrequency([a, countA], [b, countB]) {
     return countB - countA || a.localeCompare(b);
 }
 
-function familyOptions(samples) {
+function familyOptions(samples, field = 'family') {
     const counts = new Map();
     let unknown = 0;
-    for (const {family} of samples) {
+    for (const sample of samples) {
+        const family = sample[field];
         if (family) counts.set(family, (counts.get(family) || 0) + 1);
         else unknown++;
     }
@@ -471,6 +498,14 @@ function matchesFamily(s, family) {
     return !family || (s.family || 'unclassified') === family;
 }
 
+function hasParents(samples, family) {
+    return !!family && family !== 'unclassified' && samples.some(s => s.parent_compound);
+}
+
+function matchesParent(s, key) {
+    return !key || (s.parent_compound || 'unclassified') === key;
+}
+
 function matchesDopant(s, key) {
     if (!key) return true;
     if (key === 'unclassified') return s.dopants == null;
@@ -479,41 +514,51 @@ function matchesDopant(s, key) {
     return s.dopants?.includes(key);
 }
 
-function filterLabel(key, isFamily) {
-    if (!key) return classificationText(isFamily ? 'allFamilies' : 'allDopants');
-    if (key === 'unclassified' || (!isFamily && ['undoped', 'multi'].includes(key))) return classificationText(key);
+function filterLabel(key, type) {
+    if (!key) return classificationText({family: 'allFamilies', parent: 'allParents', dopant: 'allDopants'}[type]);
+    if (key === 'unclassified') return classificationText(type === 'parent' ? 'unspecified' : key);
+    if (type === 'dopant' && ['undoped', 'multi'].includes(key)) return classificationText(key);
     return key;
 }
 
 function updateFilters() {
-    journal.filters();
-    for (const [button, key] of [[familyButton, familyFilter], [dopantButton, dopantFilter]]) {
-        button.firstElementChild.textContent = button.title = filterLabel(key, button === familyButton);
+    const samples = catalog.filter(s => matchesFamily(s, familyFilter));
+    parentButton.hidden = !hasParents(samples, familyFilter);
+    const compact = !parentButton.hidden && !dopantFilter && !samples.some(s => s.dopants?.length);
+    dopantButton.classList.toggle('compact', compact);
+    for (const [button, key, type] of [[familyButton, familyFilter, 'family'], [parentButton, parentFilter, 'parent'],
+                                       [dopantButton, dopantFilter, 'dopant']]) {
+        button.firstElementChild.textContent = button.title = compact && button === dopantButton
+            ? classificationText('compactDoping') : filterLabel(key, type);
         button.classList.toggle('selected', !!key);
     }
+    journal.filters();
 }
 
 function showFilterMenu(button) {
-    const family = button === familyButton;
-    const options = family ? familyOptions(catalog) : dopantOptions(catalog.filter(s => matchesFamily(s, familyFilter)));
+    const family = button === familyButton, parent = button === parentButton;
+    const samples = catalog.filter(s => matchesFamily(s, familyFilter));
+    const options = family ? familyOptions(catalog) : parent ? familyOptions(samples, 'parent_compound')
+        : dopantOptions(samples.filter(s => matchesParent(s, parentFilter)));
     filterMenu.replaceChildren();
     let firstElement = true;
     for (const [key, count] of options) {
-        const isElement = !family && !['', 'unclassified', 'undoped', 'multi'].includes(key);
-        if ((!family && key === 'multi') || (firstElement && isElement)) {
+        const isElement = button === dopantButton && !['', 'unclassified', 'undoped', 'multi'].includes(key);
+        if ((button === dopantButton && key === 'multi') || (firstElement && isElement)) {
             filterMenu.append(document.createElement('hr'));
             firstElement = false;
         }
         const option = document.createElement('button');
         const label = document.createElement('span');
-        label.textContent = option.title = filterLabel(key, family);
+        label.textContent = option.title = filterLabel(key, family ? 'family' : parent ? 'parent' : 'dopant');
         const number = document.createElement('small');
         number.textContent = count;
         option.append(label, number);
-        option.classList.toggle('selected', key === (family ? familyFilter : dopantFilter));
+        option.classList.toggle('selected', key === (family ? familyFilter : parent ? parentFilter : dopantFilter));
         option.onclick = () => {
             filterMenu.hidden = true;
             if (family) familyFilter = key;
+            else if (parent) parentFilter = key;
             else dopantFilter = key;
             loadSampleList(searchInput.value);
         };
@@ -542,7 +587,8 @@ function classificationBadges(sample) {
     const dopants = sample.dopants ? '<span class="dopant-mark">' +
         escapeHtml(sample.dopants.join(' + ') || classificationText('undoped')) + '</span>' : '';
     const tags = (sample.tags || []).map(tag => '<span>' + escapeHtml(tag) + '</span>').join('');
-    return family + dopants + tags;
+    const parent = sample.parent_compound ? '<span class="parent-mark">' + escapeHtml(sample.parent_compound) + '</span>' : '';
+    return family + parent + dopants + tags;
 }
 
 function hasListFilter() {
@@ -572,6 +618,15 @@ function suggestChips(input) {
 }
 
 function bindClassification() {
+    familyInput.addEventListener('input', suggestParents);
+    familyInput.addEventListener('change', () => {
+        if (parentInput.value.trim()) showToast(classificationText('checkParent'), 'warning');
+    });
+    document.getElementById('useTarget').onclick = () => {
+        if (targetProductInput.value.trim()) parentInput.value = targetProductInput.value.trim();
+        parentInput.dispatchEvent(new Event('input', {bubbles: true}));
+        parentInput.focus();
+    };
     undopedButton.onclick = () => {
         chipValues.dopants = chipValues.dopants?.length === 0 ? null : [];
         document.getElementById('dopants').value = '';
@@ -599,7 +654,7 @@ function bindClassification() {
         };
         input.oninput = input.onclick = () => suggestChips(input);
     }
-    for (const button of [familyButton, dopantButton]) {
+    for (const button of [familyButton, parentButton, dopantButton]) {
         button.onclick = () => {
             if (!filterMenu.hidden && menuAnchor === button) filterMenu.hidden = true;
             else showFilterMenu(button);
@@ -607,7 +662,7 @@ function bindClassification() {
     }
     document.addEventListener('pointerdown', event => {
         if (filterMenu.hidden || filterMenu.contains(event.target)) return;
-        if ((menuAnchor === familyButton || menuAnchor === dopantButton) && menuAnchor.contains(event.target)) return;
+        if ([familyButton, parentButton, dopantButton].includes(menuAnchor) && menuAnchor.contains(event.target)) return;
         filterMenu.hidden = true;
     });
     window.addEventListener('resize', () => filterMenu.hidden = true);
@@ -618,25 +673,43 @@ function bindClassification() {
     familyDialog.querySelector('h3 button').onclick = () => familyDialog.close();
 }
 
-async function manageFamilies(retry) {
+async function manageFamilies(retry, scope = '') {
     const title = document.getElementById('familyDialogTitle');
     const body = document.getElementById('familyDialogBody');
     const error = familyDialog.querySelector('[role=alert]');
-    const entries = await journal.families();
+    const scoped = scope ? catalog.filter(s => s.family === scope && s.parent_compound) : [];
+    const entries = scope ? [...familyOptions(scoped, 'parent_compound')].filter(([key]) => key)
+        .map(([name, count]) => ({name, count})) : await journal.families();
     if (!entries) return;
     const counts = new Map(entries.map(row => [row.name, row.count]));
     const versions = new Map(entries.map(row => [row.name, row.version]));
-    title.textContent = classificationText('manage');
+    title.textContent = scope ? scope + ' · ' + classificationText('manageParents') : classificationText('manage');
     error.textContent = '';
-    body.textContent = counts.size ? '' : classificationText('enterFamily');
+    body.textContent = counts.size || scope ? '' : classificationText('enterFamily');
     for (const [source, count] of counts) {
         const row = document.createElement('div');
         row.className = 'family-action';
         row.innerHTML = '<strong>' + escapeHtml(source) + '</strong><small>' + t('messages.samplesCount', count) +
             '</small><button class="btn-outline">' + classificationText('edit') + '</button>';
         row.querySelector('button').onclick = () => edit(source);
-        journal.management(row, source, count, versions.get(source));
+        if (!scope) {
+            if (catalog.some(s => s.family === source && s.parent_compound)) {
+                const parents = document.createElement('button');
+                parents.className = 'btn-outline';
+                parents.textContent = classificationText('manageParents');
+                parents.onclick = () => manageFamilies(null, source);
+                row.append(parents);
+            }
+            journal.management(row, source, count, versions.get(source));
+        }
         body.append(row);
+    }
+    if (scope) {
+        const back = document.createElement('button');
+        back.className = 'btn-outline';
+        back.textContent = '‹ ' + classificationText('manage');
+        back.onclick = () => manageFamilies();
+        body.append(back);
     }
     if (!familyDialog.open) familyDialog.showModal();
     if (retry) {
@@ -654,17 +727,21 @@ async function manageFamilies(retry) {
     }
 
     function edit(source) {
-        title.textContent = classificationText('editFamily');
+        title.textContent = classificationText(scope ? 'editParent' : 'editFamily');
         error.textContent = '';
         body.innerHTML = '<strong>' + escapeHtml(source) + '</strong><input type="text" list="mergeFamilies"><datalist id="mergeFamilies"></datalist><p>' +
-            classificationText('editHint') + '</p>';
+            classificationText(scope ? 'parentHint' : 'editHint') + '</p>';
         const input = body.querySelector('input');
         body.querySelector('datalist').replaceChildren(...[...counts.keys()].filter(k => k !== source).map(k => new Option(k, k)));
         input.value = source;
         input.setAttribute('aria-label', title.textContent);
         input.select();
-        actions(classificationText('next'), () => manageFamilies(), () => {
+        actions(classificationText('next'), () => manageFamilies(null, scope), () => {
             const target = input.value.trim();
+            if (scope && [...target].length > 120) {
+                error.textContent = classificationText('invalidParent');
+                return;
+            }
             if (!target || target === source || target === 'unclassified') {
                 error.textContent = classificationText('invalidFamily');
                 return;
@@ -682,46 +759,54 @@ async function manageFamilies(retry) {
         const n = current.get(source), m = current.get(target) || 0;
         const merge = current.has(target);
         const operation = classificationText(merge ? 'merge' : 'rename');
-        title.textContent = classificationText('confirm', operation);
+        title.textContent = classificationText(scope ? 'confirmParent' : 'confirm', operation);
         error.textContent = '';
         const group = (name, count) => '<div><strong>' + escapeHtml(name) + '</strong><small>' +
             t('messages.samplesCount', count) + '</small></div>';
         body.innerHTML = '<div class="family-merge">' + group(source, n) + (merge ? '＋' + group(target, m) : '') +
-            ' → ' + group(target, n + m) + '</div><p>' + classificationText('scope', n) + '</p>';
+            ' → ' + group(target, n + m) + '</div><p></p>';
+        body.querySelector('p').textContent = scope ? classificationText('parentScope', scope, n) : classificationText('scope', n);
         const source_version = versions.get(source), target_version = versions.get(target);
-        if (source_version && target_version) body.append(t('journal.mergeWarning'));
+        if (!scope && source_version && target_version) body.append(t('journal.mergeWarning'));
         actions(operation, () => edit(source), async event => {
-            if (!journal.allowManagement(source, target)) return;
+            if (!scope && !journal.allowManagement(source, target)) return;
             const confirm = event.currentTarget;
             confirm.disabled = true;
             const original = originalData;
             const version = sampleETag;
             try {
-                const response = await apiFetch('/api/families/rename', {
+                const ids = name => scoped.filter(s => s.parent_compound === name).map(s => s.id);
+                const range = scope ? {family: scope, source_ids: ids(source), target_ids: ids(target)}
+                    : {source_version, target_version, source_count: n, target_count: m};
+                const response = await apiFetch(scope ? '/api/families/parents/rename' : '/api/families/rename', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', ...(version ? {'If-Match': version} : {})},
-                    body: JSON.stringify({source, target, merge, source_version, target_version,
-                        source_count: n, target_count: m, sample_id: currentSampleId})
+                    body: JSON.stringify({source, target, merge, ...range, sample_id: currentSampleId})
                 });
                 const result = await response.json();
                 if (response.status === 409) {
                     await loadSampleList(searchInput.value, true);
                     if (!familyDialog.open || !confirm.isConnected) return;
-                    await manageFamilies({source, target, message: t('journal.mergeConflict')});
+                    const message = scope ? classificationText('parentConflict') : t('journal.mergeConflict');
+                    await manageFamilies({source, target, message}, scope);
                     return;
                 }
                 if (!response.ok) throw new Error(journal.errorMessage(result.error));
                 if (original === originalData && version === sampleETag && sampleVersion(response)) {
-                    if (familyInput.value.trim() === source) familyInput.value = target;
-                    original.family = target;
+                    const input = scope ? parentInput : familyInput;
+                    if (input.value.trim() === source && (!scope || familyInput.value.trim() === scope)) input.value = target;
+                    original[scope ? 'parent_compound' : 'family'] = target;
                     original.updated_at = result.updated_at;
                     sampleETag = sampleVersion(response);
                 }
-                if (familyFilter === source) familyFilter = target;
+                if (scope) {
+                    familyFilter = scope;
+                    parentFilter = target;
+                } else if (familyFilter === source) familyFilter = target;
                 familyDialog.close();
                 journal.sampleLink();
                 await loadSampleList(searchInput.value, true);
-                journal.renamed(source, target);
+                if (!scope) journal.renamed(source, target);
             } catch (err) {
                 error.textContent = err.message;
             } finally {
@@ -1230,9 +1315,12 @@ async function loadSampleList(query = '', refreshCatalog = false) {
             document.getElementById('familyOptions').replaceChildren(...families.map(v => new Option(v, v)));
             if (!familyOptions(catalog).has(familyFilter)) familyFilter = '';
         }
-        if (!dopantOptions(catalog.filter(s => matchesFamily(s, familyFilter))).has(dopantFilter)) dopantFilter = '';
+        suggestParents();
+        const familyRows = catalog.filter(s => matchesFamily(s, familyFilter));
+        if (!hasParents(familyRows, familyFilter) || !familyRows.some(s => matchesParent(s, parentFilter))) parentFilter = '';
+        if (!dopantOptions(familyRows.filter(s => matchesParent(s, parentFilter))).has(dopantFilter)) dopantFilter = '';
         updateFilters();
-        const samples = rows.filter(s => matchesFamily(s, familyFilter) && matchesDopant(s, dopantFilter));
+        const samples = rows.filter(s => matchesFamily(s, familyFilter) && matchesParent(s, parentFilter) && matchesDopant(s, dopantFilter));
 
         sampleCountEl.dataset.count = samples.length;
         sampleCountEl.textContent = t('messages.samplesCount', samples.length);
@@ -1535,6 +1623,12 @@ async function saveSample() {
         return;
     }
 
+    const parent = parentInput.value.trim();
+    if (parent === 'unclassified' || [...parent].length > 120) {
+        showToast(classificationText('invalidParent'), 'warning');
+        parentInput.focus();
+        return;
+    }
     if (!addChip('dopants') || !addChip('tags')) return;
 
     // Capture sample ID at start to detect navigation during async save
@@ -1582,6 +1676,7 @@ async function saveSample() {
         id: id,
         target_product: targetProductInput.value.trim(),
         family: familyInput.value.trim(),
+        parent_compound: parent,
         ...chipValues,
         growth_method: growthMethodInput.value.trim(),
         actual_product: actualProductInput.value.trim(),
@@ -2555,13 +2650,14 @@ function getExportStatusLabel(status) {
 }
 
 const exportFamily = document.getElementById('exportFamily');
+const exportParent = document.getElementById('exportParent');
 const exportDopant = document.getElementById('exportDopant');
 
 function setFilterOptions(select, counts, current, keepMissing = false) {
     // A filter lost during refresh must start with zero matches, never a broader selection.
     if (keepMissing && !counts.has(current)) counts.set(current, 0);
     select.replaceChildren(...Array.from(counts, ([key, count]) =>
-        new Option(filterLabel(key, select === exportFamily) + ' (' + count + ')', key)));
+        new Option(filterLabel(key, select === exportFamily ? 'family' : select === exportParent ? 'parent' : 'dopant') + ' (' + count + ')', key)));
     select.value = counts.has(current) ? current : '';
 }
 
@@ -2582,7 +2678,7 @@ function filterExportRows(initial = false) {
     let visible = 0;
     exportSelectionSamples.forEach((sample, index) => {
         const row = exportSelectionList.children[index];
-        row.hidden = !matchesFamily(sample, family) || !matchesDopant(sample, exportDopant.value);
+        row.hidden = !matchesFamily(sample, family) || !matchesParent(sample, exportParent.value) || !matchesDopant(sample, exportDopant.value);
         if (!row.hidden) visible++;
         else if (initial) row.querySelector('input').checked = false;
     });
@@ -2592,12 +2688,19 @@ function filterExportRows(initial = false) {
     updateExportSelectionCount();
 }
 
+function refreshExportFilters(parent, dopant, initial = false) {
+    const matching = exportSelectionSamples.filter(s => matchesFamily(s, exportFamily.value));
+    exportParent.hidden = !hasParents(matching, exportFamily.value) && !(initial && parent);
+    setFilterOptions(exportParent, familyOptions(matching, 'parent_compound'), exportParent.hidden ? '' : parent, initial);
+    const scoped = matching.filter(s => matchesParent(s, exportParent.value));
+    setFilterOptions(exportDopant, dopantOptions(scoped), dopant, initial);
+}
+
 function renderExportSelectionSamples(samples) {
     if (!exportSelectionList) return;
     exportSelectionList.replaceChildren();
-    exportFamily.onchange = () => {
-        const matching = exportSelectionSamples.filter(s => matchesFamily(s, exportFamily.value));
-        setFilterOptions(exportDopant, dopantOptions(matching), exportDopant.value);
+    exportFamily.onchange = exportParent.onchange = () => {
+        refreshExportFilters(exportParent.value, exportDopant.value);
         filterExportRows();
     };
     exportDopant.onchange = () => filterExportRows();
@@ -2619,6 +2722,7 @@ function renderExportSelectionSamples(samples) {
         const meta = document.createElement('span');
         meta.className = 'export-selection-item-meta';
         meta.textContent = `${sample.target_product || '—'} · ${getExportStatusLabel(sample.is_successful)}`;
+        if (sample.parent_compound) meta.textContent += ' · ' + sample.parent_compound;
         if (sample.dopants) meta.textContent += ' · ' + (sample.dopants.join(' + ') || classificationText('undoped'));
         info.append(id, meta);
 
@@ -2650,13 +2754,14 @@ function closeExportSelection(force = false) {
 async function openExportSelection(format) {
     if (!exportSelectionModal || !exportSelectionList || exportSelectionBusy) return;
     const requestId = ++exportSelectionRequestId;
-    const initialFamily = familyFilter, initialDopant = dopantFilter;
+    const initialFamily = familyFilter, initialParent = parentFilter, initialDopant = dopantFilter;
     pendingExportFormat = format === 'pptx' ? 'pptx' : 'csv';
     exportSelectionModal.hidden = false;
     exportSelectionList.textContent = t('messages.exportSelectionLoading');
     exportSelectionCount.textContent = '';
     exportSelectionConfirmBtn.textContent = t('exportSelection.confirm');
     exportFamily.replaceChildren();
+    exportParent.replaceChildren();
     exportDopant.replaceChildren();
     exportSelectionSelectAllBtn.disabled = true;
     exportSelectionClearAllBtn.disabled = true;
@@ -2670,8 +2775,7 @@ async function openExportSelection(format) {
         if (requestId !== exportSelectionRequestId) return;
         exportSelectionSamples = samples;
         setFilterOptions(exportFamily, familyOptions(samples), initialFamily, true);
-        setFilterOptions(exportDopant, dopantOptions(samples.filter(s => matchesFamily(s, initialFamily))),
-                         initialDopant, true);
+        refreshExportFilters(initialParent, initialDopant, true);
         renderExportSelectionSamples(samples);
         exportSelectionClearAllBtn.disabled = false;
     } catch (e) {

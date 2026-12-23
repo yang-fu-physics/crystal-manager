@@ -2235,6 +2235,13 @@ input[type="datetime-local"]:focus {
     border-radius: 7px;
     min-width: 0;
 }
+.classification-filters [hidden] { display: none; }
+#byParent:not([hidden]) ~ #manageFamilies { grid-area: 1 / 3; }
+#byParent:not([hidden]) + #byDopant { grid-column: 1 / -1; }
+#byDopant.compact { border: 0; min-height: 26px; justify-content: center; font-size: 14px; }
+.parent-label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+#useTarget { cursor: pointer; color: var(--accent); background: none; border: none; font-size: 14px; }
+.sample-meta .parent-mark { color: #226459; background: #e4f6f1; }
 .classification-filters button:not(#manageFamilies)::after {
     content: '';
     border: solid currentColor;
@@ -2301,7 +2308,7 @@ input[type="datetime-local"]:focus {
 .sample-choices { grid-template-columns: 1.18fr 1fr 82px; }
 .sample-choices .toggle-group { flex-wrap: wrap; min-height: 47px; }
 .sample-choices .toggle-btn { font-size: clamp(15px, 1.14vw, 20px); padding: 7px 5px; }
-.classification-fields { grid-template-columns: .83fr 1.12fr 1.05fr; }
+.classification-fields { grid-template-columns: repeat(4, minmax(0,1fr)); }
 .form-grid .form-group { min-width: 0; }
 .chip-box {
     display: flex;
@@ -2342,7 +2349,7 @@ body:has(.sidebar.open, .sidebar.is-fullscreen) #aiChatToggle { display: none; }
 .is-fullscreen .sample-item { border: 1px solid #e4e4ee; border-radius: 10px; }
 @media (max-width: 1350px) {
     .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-    .form-grid:not(.sample-choices) > :last-child, .sample-choices > :first-child { grid-column: 1/-1; }
+    .form-grid:not(.sample-choices, .classification-fields) > :last-child, .sample-choices > :first-child { grid-column: 1/-1; }
     .sample-choices { grid-template-columns: minmax(0,1fr) 84px; }
     .sample-choices .toggle-btn { padding: 6px 4px; font-size: 16px !important; }
 }
@@ -2397,6 +2404,7 @@ body:has(.sidebar.open, .sidebar.is-fullscreen) #aiChatToggle { display: none; }
 }
 
 .export-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.export-filters:has(#exportParent:not([hidden])) { grid-template-columns: repeat(3,minmax(0,1fr)); }
 .export-filters select { min-width: 0; font-size: 16px !important; text-overflow: ellipsis; }
 .export-selection-list > [hidden] { display: none; }
 .export-selection-count { order: -1; width: 100%; }

@@ -18,8 +18,9 @@ CREATE = {'operation': 'create', 'sample_id': 'H041', 'changes': {'target_produc
 
 
 def test_write_key_only_queues_cards_for_logged_in_review(app, client, writer):
-    models.create_sample({'id': 'H042', 'notes': 'original'})
-    operations = [CREATE, dict(operation='update', sample_id='H042', changes=dict(sintering_duration=72))]
+    models.create_sample({'id': 'H042', 'notes': 'original', 'parent_compound': 'Base'})
+    operations = [dict(CREATE, changes=dict(CREATE['changes'], parent_compound='Base')),
+                  dict(operation='update', sample_id='H042', changes=dict(sintering_duration=72, parent_compound=''))]
     external = app.test_client()
     response = external.post('/api/proposals', headers=writer, json={'operations': operations})
     assert response.status_code == 202
@@ -48,9 +49,14 @@ def test_write_key_only_queues_cards_for_logged_in_review(app, client, writer):
     assert client.post('/api/chat/confirm', json=token, headers=writer).status_code == 403
     saved = client.post('/api/chat/confirm', json=token)
     assert saved.status_code == 201
+    assert models.get_sample('H041')['parent_compound'] == 'Base'
+    assert models.get_sample('H042')['parent_compound'] == 'Base'
     assert models.get_sample('H041')['target_product'] == 'NiBiTe'
     assert client.post('/api/chat/confirm', json=token).status_code == 409
     edit = client.post('/api/chat/confirm', json={'token': second['proposal']['token']})
+    assert edit.json['parent_compound'] == ''
+    assert client.post('/api/chat/undo', json={'token': edit.json['undo_token']}).status_code == 200
+    assert models.get_sample('H042')['parent_compound'] == 'Base'
     assert edit.json['sintering_duration'] == 72 and edit.json['notes'] == 'original'
     undo = {'token': saved.json['undo_token']}
     assert client.post('/api/chat/undo', json=undo, headers=writer).status_code == 403

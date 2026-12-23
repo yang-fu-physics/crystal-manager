@@ -54,6 +54,7 @@
                 </div>
                 <div class="classification-filters">
                     <button id="byFamily"><span></span></button>
+                    <button id="byParent" hidden><span></span></button>
                     <button id="byDopant"><span></span></button>
                     <button id="manageFamilies" data-i18n-title="classification.manage" data-i18n-attr="aria-label|classification.manage">
                         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h6m4 0h6M4 12h1m4 0h11M4 18h10m4 0h2"/><circle cx="12" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>
@@ -198,6 +199,14 @@
                             </div>
                             <input id="family" type="text" list="familyOptions" autocomplete="off" data-i18n-placeholder="classification.enterFamily">
                             <datalist id="familyOptions"></datalist>
+                        </div>
+                        <div class="form-group">
+                            <div class="parent-label">
+                                <label for="parentCompound" data-i18n="classification.parent">母体化合物</label>
+                                <button type="button" id="useTarget" data-i18n="classification.useTarget">填入目标产物</button>
+                            </div>
+                            <input id="parentCompound" type="text" list="parentOptions" autocomplete="off" data-i18n-placeholder="classification.optional">
+                            <datalist id="parentOptions"></datalist>
                         </div>
                         <div class="form-group">
                             <label for="dopants" data-i18n="classification.dopants">掺杂元素</label>
@@ -533,6 +542,7 @@
             </div>
             <div class="export-filters">
                 <select id="exportFamily" data-i18n-attr="aria-label|classification.family"></select>
+                <select id="exportParent" hidden data-i18n-attr="aria-label|classification.parent"></select>
                 <select id="exportDopant" data-i18n-attr="aria-label|classification.dopants"></select>
             </div>
             <div class="export-selection-toolbar">

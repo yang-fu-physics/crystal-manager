@@ -291,6 +291,7 @@ def list_samples():
     sort_mode = request.args.get('sort', 'date').strip()
     samples = models.get_all_samples(query or None, sort_mode=sort_mode,
                                      family=request.args.get('family', '').strip(),
+                                     parent_compound=request.args.get('parent_compound', '').strip(),
                                      dopant=request.args.get('dopant', '').strip(),
                                      tag=request.args.get('tag', '').strip())
     
@@ -298,6 +299,43 @@ def list_samples():
     response = jsonify(samples)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     return response
+
+@app.post('/api/families/parents/rename')
+def rename_parent():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise BadRequest('请提供体系和母体名称')
+    family = models.family_name(data.get('family'))
+    source = models.family_name(data.get('source'), '母体化合物')
+    target = models.family_name(data.get('target'), '母体化合物')
+    if not family or not source or not target or source == target:
+        raise BadRequest('请选择体系并填写两个不同的母体名称')
+
+    with models.transaction() as conn:
+        # Compare membership, not only counts: a sample may have been swapped during confirmation.
+        members = {source: set(), target: set()}
+        for row in conn.execute('SELECT id, parent_compound FROM samples WHERE family=? AND parent_compound IN (?, ?)',
+                                (family, source, target)):
+            members[row['parent_compound']].add(row['id'])
+        for field, name in [('source_ids', source), ('target_ids', target)]:
+            ids = data.get(field)
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                raise BadRequest('请提供待确认的样品编号')
+            if set(ids) != members[name]:
+                raise Conflict('样品范围已改变，请重新确认')
+        if not members[source] or data.get('merge') is not bool(members[target]):
+            raise Conflict('母体已改变，请重新确认')
+        active = data.get('sample_id')
+        sample = (models.get_sample(active, conn=conn)
+                  if isinstance(active, str) and active in members[source] and request.if_match else None)
+        updated_at = config.get_local_now().isoformat()
+        conn.execute('UPDATE samples SET parent_compound=?, updated_at=? WHERE family=? AND parent_compound=?',
+                     (target, updated_at, family, source))
+        response = jsonify(changed=len(members[source]), updated_at=updated_at)
+        if sample and request.if_match.contains_weak(ai_chat.fingerprint(sample)):
+            _set_sample_version(response, models.get_sample(active, conn=conn))
+    return response
+
 
 @app.post('/api/families/rename')
 def rename_family():
@@ -1265,14 +1303,17 @@ def _format_export_growth_process(sample, lang):
     return '\n'.join(parts)
 
 
-def _classification_fields(sample, lang):
+def _classification_fields(sample, lang, *, csv_columns=False):
     dopants = sample['dopants']
     doping = '' if dopants is None else ', '.join(dopants) or ('Undoped' if lang == 'en' else '未掺杂')
-    return {
+    fields = {
         'Family' if lang == 'en' else '材料体系': sample['family'],
         'Dopants' if lang == 'en' else '掺杂元素': doping,
         'Tags' if lang == 'en' else '自定义标签': ', '.join(sample['tags']),
     }
+    if csv_columns or sample['parent_compound']:
+        fields['Parent Compound' if lang == 'en' else '母体化合物'] = sample['parent_compound']
+    return fields
 
 
 def _get_requested_export_samples(lang):
@@ -1329,9 +1370,9 @@ def export_samples():
     # 写入表头
     if lang == 'en':
         writer.writerow(['Sample ID', 'Target Sample', 'Status', 'Result Text', 'Growth Process', 'Growth Method', 'Actual Product',
-                         'Family', 'Dopants', 'Tags'])
+                         'Family', 'Dopants', 'Tags', 'Parent Compound'])
     else:
-        writer.writerow(['编号', '目标样品', '是否成功', '结果中的文字', '生长流程', '生长方法', '实际产物', '材料体系', '掺杂元素', '自定义标签'])
+        writer.writerow(['编号', '目标样品', '是否成功', '结果中的文字', '生长流程', '生长方法', '实际产物', '材料体系', '掺杂元素', '自定义标签', '母体化合物'])
 
     # 写入数据
     for sample in samples:
@@ -1344,7 +1385,7 @@ def export_samples():
             _format_export_growth_process(sample, lang),
             sample['growth_method'],
             sample['actual_product'],
-            *_classification_fields(sample, lang).values(),
+            *_classification_fields(sample, lang, csv_columns=True).values(),
         ))
 
     # 生成响应

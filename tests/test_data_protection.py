@@ -43,11 +43,11 @@ def test_raster_and_thumbnail_preview(client):
 
 def test_csv_text_and_negative_scientific_values(client):
     models.create_sample({"id": "DEMO", "results": "=1+2", "actual_product": "-1.2e-4",
-                          "growth_method": "  @note"})
+                          "growth_method": "  @note", "parent_compound": "=base"})
     response = client.get("/api/samples/export")
     _, row = csv.reader(StringIO(response.data.decode("utf-8-sig")))
     assert row[3] == "'=1+2"
-    assert row[5:] == ["'  @note", "-1.2e-4", "", "", ""]
+    assert row[5:] == ["'  @note", "-1.2e-4", "", "", "", "'=base"]
     assert models.get_sample("DEMO")["results"] == "=1+2"
 
 

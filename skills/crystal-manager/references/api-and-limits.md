@@ -31,8 +31,9 @@
 ### `GET /api/samples`
 | 参数 | 类型 | 语义 |
 | :--- | :--- | :--- |
-| `q` | string | 模糊匹配（`LIKE`），覆盖 `id`、`target_product`、`actual_product`、`growth_method`、`growth_process`、`growth_process_en`、`results`、`results_en`、`notes`、`family`、`dopants`、`tags` |
+| `q` | string | 模糊匹配（`LIKE`），覆盖 `id`、`target_product`、`actual_product`、`growth_method`、`growth_process`、`growth_process_en`、`results`、`results_en`、`notes`、`family`、`parent_compound`、`dopants`、`tags` |
 | `family` | string | 精确匹配体系名；`unclassified` 匹配 `family == ""`；空值/省略表示不限 |
+| `parent_compound` | string | 精确匹配母体，可单独检索。省略或空值表示不限，`unclassified` 只匹配未指定 |
 | `dopant` | string | 精确元素符号（不区分大小写，**同时命中单掺与共掺样品**）；特殊值：`unclassified`（`dopants IS NULL`）、`undoped`（`dopants == []`）、`multi`（至少 2 种掺杂元素） |
 | `tag` | string | 精确匹配单个自定义标签 |
 | `sort` | string | `date`（默认，按 `sintering_start` 优先、否则 `created_at` 降序）或 `manual`（按手动排序 `sort_order` 升序） |
@@ -88,6 +89,7 @@
 | 字段 | 类型 | 限制与规则 |
 | :--- | :--- | :--- |
 | `family` | `string` | `strip()` 后 ≤ **120** 字符；`""` 清空；**`"unclassified"` 为保留值（`400`）** |
+| `parent_compound` | `string` | 去除首尾空白后最多 120 个字符，`""` 清空，更新时省略保留原值。禁止写入 `unclassified` |
 | `dopants` | `string[] \| null` | `null` = 未分类/未知；`[]` = 明确未掺杂；元素数组须为有效元素周期表符号（服务端规范大小写、去重并按字典序排序）；传字符串或无效符号返回 `400` |
 | `tags` | `string[]` | **全量替换**；最多 **50** 项，每项非空且 `strip()` 后 ≤ **60** 字符；自动保序去重；传 `null` 返回 `400` |
 | `target_product` | `string` | ≤ **20,000** 字符 |

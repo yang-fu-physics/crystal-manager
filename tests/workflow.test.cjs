@@ -269,7 +269,7 @@ test('classification chips, tag substring, copy and filter isolation', async t =
     const w = await openEditor(t);
     const doc = w.document;
     const el = id => doc.getElementById(id);
-    const sample = {id: 'B', family: 'NiBiTe', dopants: ['Co'], tags: ['待复现']};
+    const sample = {id: 'B', family: 'NiBiTe', parent_compound: 'Base', dopants: ['Co'], tags: ['待复现']};
     const rows = [sample, {id: 'A', family: '', dopants: null, tags: []}];
     const writes = [];
     w.fetch = async (url, options = {}) => {
@@ -284,6 +284,12 @@ test('classification chips, tag substring, copy and filter isolation', async t =
     w.editor.copySample();
     assert.equal(doc.querySelectorAll('.chip').length, 1);
     assert.equal(el('family').value, 'NiBiTe');
+    assert.equal(el('parentCompound').value, 'Base');
+    assert.equal(el('parentOptions').firstChild.value, 'Base');
+    el('targetProduct').value = 'Target';
+    assert.equal(el('parentCompound').value, 'Base');
+    el('useTarget').click();
+    assert.equal(el('parentCompound').value, 'Target');
     el('tags').value = '复现';
     el('tags').dispatchEvent(new w.Event('input'));
     assert.equal(el('classificationMenu').textContent, '待复现');
@@ -293,6 +299,7 @@ test('classification chips, tag substring, copy and filter isolation', async t =
     el('undoped').click();
     el('sampleId').value = 'C';
     await w.editor.saveSample();
+    assert.equal(writes[0].parent_compound, 'Target');
     assert.deepEqual(writes[0].dopants, []);
     assert.deepEqual(writes[0].tags, ['待复现']);
     assert.deepEqual(sample.dopants, ['Co']);
@@ -615,8 +622,8 @@ test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t
     assert.equal(all('#journalOverview .status-dot.success').length, 6);
     assert.equal(all('#journalOverview .status-dot.fail').length, 0);
     assert.equal(all('#journalOverview .status-dot').length, 9);
-    assert.equal(el('#journalOverview .journal-chip').textContent, 'H7');
-    assert.match(el('#journalOverview .journal-chip').title, /Measured.*\n.*Flux/);
+    assert.equal(el('#journalOverview .journal-chip:has(.status-dot)').textContent, 'H7');
+    assert.match(el('#journalOverview .journal-chip:has(.status-dot)').title, /Measured.*\n.*Flux/);
     assert.doesNotMatch(el('#journalOverview').textContent, /%/);
     el('#journalOverview .journal-more').click();
     assert.equal(all('#journalOverview .status-dot.success').length, 8);
@@ -967,4 +974,98 @@ test('failed EDX recognition retains the table and original download', async t =
     assert.equal(table.textContent, 'Fe 10%');
     w.renderPhotos([{id: 7, filename: 'photo.png', filepath: '/uploads/D/photo.png'}]);
     assert.equal(w.document.querySelector('.original-download').getAttribute('href'), '/uploads/D/photo.png');
+});
+
+
+test('parent choices, journal shortcuts and export share the same scope', async t => {
+    const w = await openEditor(t);
+    const rows = [
+        ['M', 'Ta', ['Ru']], ['M', 'Ta', ['Rh']], ['M', 'Nb', ['Ru']], ['M', '', null],
+        ['R', 'Pr', []], ['R', 'Tm', null], ['N', '', ['Fe']],
+    ].map(([family, parent_compound, dopants], i) => ({id: 'S' + i, family, parent_compound, dopants, is_successful: 1}));
+    const el = id => w.document.getElementById(id);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    w.fetch = async url => ({ok: true, json: async () => url.startsWith('/api/family-note')
+        ? {family: 'M', content: 'Shared', version: 'a'} : rows});
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    async function choose(id, title) {
+        el(id).click();
+        el('classificationMenu').querySelector('[title="' + title + '"]').click();
+        await tick();
+    }
+    assert.equal(el('byParent').hidden, true);
+    await choose('byFamily', 'R');
+    assert.ok(el('byDopant').classList.contains('compact'));
+    await choose('byDopant', '未掺杂');
+    assert.equal(el('sampleList').children.length, 1);
+    await choose('byFamily', 'M');
+    assert.equal(el('byDopant').title, '全部掺杂');
+    el('journalLink').click();
+    await tick();
+    const chips = () => [...el('journalOverview').querySelectorAll('.journal-filters button')];
+    assert.ok(chips().some(b => b.textContent === '未指定 1'));
+    await choose('byDopant', 'Ru');
+    chips().find(b => b.textContent === 'Ta 2').click();
+    await tick();
+    assert.equal(el('byParent').title, 'Ta');
+    assert.equal(el('byDopant').title, 'Ru');
+    assert.equal(el('journalOverview').querySelectorAll('.status-dot').length, 1);
+    assert.match(el('journalOverview').textContent, /共 4 个样品/);
+    assert.ok(chips().some(b => b.textContent === 'Ru 1'));
+    await w.editor.openExportSelection('csv');
+    assert.equal(el('exportParent').value, 'Ta');
+    el('exportParent').value = 'Nb';
+    el('exportParent').dispatchEvent(new w.Event('change'));
+    w.editor.setExportSelectionChecked(true);
+    assert.deepEqual([...el('exportSelectionList').querySelectorAll('input:checked')].map(i => i.value), ['S0', 'S2']);
+    await choose('byParent', '未指定');
+    assert.equal(el('byDopant').title, '全部掺杂');
+    assert.match(el('sampleList').textContent, /S3/);
+    assert.equal(w.editor.journal.family, 'M');
+    assert.match(el('journal').textContent, /Shared/);
+    await choose('byFamily', 'N');
+    assert.equal(el('byParent').hidden, true);
+});
+
+test('parent merge requires confirmation and keeps unsaved fields and current version', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById(id);
+    const dialog = el('familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    const rows = ['Old', 'New'].map((parent_compound, i) => ({id: 'S' + i, family: 'M', parent_compound}));
+    const writes = [];
+    w.fetch = async (url, options = {}) => {
+        if (options.body) writes.push(options);
+        if (url === '/api/families') return {ok: true, json: async () => [{name: 'M', count: 2}]};
+        if (url === '/api/families/parents/rename') {
+            rows[0].parent_compound = 'New';
+            return {ok: true, headers: {get: () => '"v2"'}, json: async () => ({updated_at: 'next'})};
+        }
+        return {ok: true, headers: {get: () => '"v1"'}, json: async () => url.includes('?') ? rows : {...rows[0]}};
+    };
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    await w.editor.selectSample('S0');
+    w.editor.notes.value = 'draft';
+    el('manageFamilies').click();
+    await new Promise(resolve => setImmediate(resolve));
+    [...dialog.querySelectorAll('button')].find(b => b.textContent === '管理母体').click();
+    [...dialog.querySelectorAll('.family-action')].find(r => r.textContent.startsWith('Old')).querySelector('button').click();
+    dialog.querySelector('input').value = 'New';
+    dialog.querySelector('footer button:last-child').click();
+    assert.equal(writes.length, 0);
+    assert.match(dialog.textContent, /确认合并母体/);
+    dialog.querySelector('footer button:last-child').click();
+    await new Promise(resolve => setImmediate(resolve));
+    const payload = JSON.parse(writes[0].body);
+    assert.deepEqual(payload.source_ids, ['S0']);
+    assert.deepEqual(payload.target_ids, ['S1']);
+    assert.equal(payload.merge, true);
+    assert.equal(el('byParent').title, 'New');
+    assert.equal(el('parentCompound').value, 'New');
+    assert.equal(w.editor.notes.value, 'draft');
+    await w.editor.saveSample();
+    assert.equal(writes[1].headers['If-Match'], '"v2"');
 });

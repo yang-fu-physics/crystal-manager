@@ -305,6 +305,7 @@ def build_parser():
     p_samples = sub.add_parser("samples", help="List or filter samples")
     p_samples.add_argument("--query", "-q", default="")
     p_samples.add_argument("--family", default="")
+    p_samples.add_argument("--parent-compound", default="")
     p_samples.add_argument("--dopant", default="")
     p_samples.add_argument("--tag", default="")
     p_samples.add_argument("--sort", choices=("date", "manual"), default="date")
@@ -360,6 +361,8 @@ def main():
             params["q"] = args.query
         if args.family:
             params["family"] = args.family
+        if args.parent_compound:
+            params["parent_compound"] = args.parent_compound
         if args.dopant:
             params["dopant"] = args.dopant
         if args.tag:

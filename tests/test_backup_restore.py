@@ -454,3 +454,20 @@ def test_snapshot_reclaims_deleted_image_space_without_compacting_source(backup_
     assert source.stat().st_size == original_size
     assert snapshot.stat().st_size < original_size
     assert rows(snapshot, 'pictures') == [(bytes([18]),)]
+
+
+def test_incremental_restores_parent_and_shared_journal(backup_store, client):
+    from test_family_notes import write
+    models.create_sample(dict(id='A', family='M'))
+    models.create_sample(dict(id='B', family='M', parent_compound='Q'))
+    write(client, 'M', 'Initial')
+    full = Path(backup.run_full_backup())
+    models.update_sample('A', {'parent_compound': 'P'})
+    write(client, 'M', '[[A]] and [[B]]')
+    delta = Path(backup.run_backup())
+    db = backup_store / 'restore.db'
+    result = backup.restore_backup(delta.name, backup_store / 'restored-files', db)
+    assert result['full_backup'] == full.name and result['incrementals'] == [delta.name]
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute('SELECT id, parent_compound FROM samples ORDER BY id').fetchall() == [('A', 'P'), ('B', 'Q')]
+        assert conn.execute('SELECT content FROM family_versions ORDER BY id').fetchall() == [('Initial',), ('[[A]] and [[B]]',)]

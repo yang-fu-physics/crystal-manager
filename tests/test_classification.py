@@ -69,3 +69,51 @@ def test_classification_limits_apply_to_creation_update_and_rename(client):
     assert client.post('/api/families/rename', json=rename).status_code == 400
     assert models.get_sample('A')['tags'] == tags
     assert models.get_sample('A')['family'] == family
+
+
+def test_parent_migration_and_search(client, monkeypatch):
+    models.create_sample(dict(id='legacy', family='M', dopants=None, target_product='TaIrTe4'))
+    with models.transaction() as conn:
+        conn.execute('ALTER TABLE samples DROP COLUMN parent_compound')
+    models.init_db()
+    assert models.get_sample('legacy')['parent_compound'] == ''
+    for value in [None, 3, [], ' unclassified ', 'x' * 121]:
+        assert client.put('/api/samples/legacy', json=dict(parent_compound=value)).status_code == 400
+    assert client.post('/api/samples', json=dict(id='A', family='M', parent_compound=' Base ', dopants=['Ru'])).status_code == 201
+    models.create_sample(dict(id='B', family='Other', parent_compound='Base'))
+    assert client.put('/api/samples/A', json=dict(notes='old client')).json['parent_compound'] == 'Base'
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', 'read', raising=False)
+
+    def ids(**params):
+        return {s['id'] for s in client.get('/api/samples', query_string=params,
+                                           headers={'Authorization': 'Bearer read'}).json}
+
+    assert ids(parent_compound='Base') == ids(q='Bas') == {'A', 'B'}
+    assert ids(parent_compound='Base', family='M', dopant='Ru') == {'A'}
+    assert ids(parent_compound='unclassified') == {'legacy'}
+    assert ids(parent_compound='') == {'A', 'B', 'legacy'}
+    assert client.put('/api/samples/A', json=dict(parent_compound='')).json['parent_compound'] == ''
+    assert ids(parent_compound='unclassified') == {'A', 'legacy'}
+
+
+def test_parent_rename_checks_both_memberships_and_protects_drafts(client):
+    for key, name in [('A', 'P'), ('B', 'Q'), ('C', 'P')]:
+        models.create_sample(dict(id=key, family='Other' if key == 'C' else 'M', parent_compound=name))
+    tag = {'If-Match': client.get('/api/samples/A').headers['X-Sample-Version']}
+    url = '/api/families/parents/rename'
+    data = dict(family='M', source='P', target='Q', source_ids=['A'], target_ids=['B'], sample_id='A', merge=True)
+    for change in [dict(source_ids=['C']), dict(target_ids=['C']), dict(target_ids=[], merge=False), dict(merge=False)]:
+        assert client.post(url, json={**data, **change}).status_code == 409
+    assert client.post(url, json=dict(data, target=' ')).status_code == 400
+    assert models.get_sample('A')['parent_compound'] == 'P'
+    result = client.post(url, json=data, headers=tag)
+    assert result.json['changed'] == 1
+    assert models.get_sample('A')['parent_compound'] == 'Q'
+    assert models.get_sample('C')['parent_compound'] == 'P'
+    assert client.put('/api/samples/A', headers=tag, json=dict(parent_compound='P')).status_code == 409
+    current = {'If-Match': result.headers['X-Sample-Version']}
+    assert client.put('/api/samples/A', headers=current, json=dict(notes='draft')).json['parent_compound'] == 'Q'
+    rename = dict(data, source='Q', target='Z', source_ids=['B', 'A'], target_ids=[], merge=False)
+    assert client.post(url, json=rename).json['changed'] == 2
+    assert client.post('/api/families/rename', json=dict(source='M', target='New', source_count=2, target_count=0)).status_code == 200
+    assert models.get_sample('A')['parent_compound'] == 'Z'
