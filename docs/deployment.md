@@ -12,7 +12,10 @@
 
 - 使用专用低权限服务账户。Linux 在首次配置前设置 `umask 077`，systemd 使用 `UMask=0077`。检查已有配置、令牌缓存、数据库、上传和备份权限。新目录的权限设置不会收紧历史文件。Windows 用 ACL 授权服务账户。
 - 完整 ZIP 和增量目录含实验数据、附件和聊天历史，归档本身未加密。使用加密存储与独立密钥管理，保留可信的异地副本。按保留策略清理完整恢复链，定期演练恢复并核对附件、会话和研究记录版本。
-- 在与生产相同的平台和 Python 版本上，用独立工具环境运行 `pip-compile --generate-hashes -o requirements.lock requirements.txt`。审查并归档锁文件，在干净的部署环境运行 `python -m pip install --require-hashes -r requirements.lock` 和 `python -m pip check`。更新依赖时重新生成锁文件并回归测试。Dependabot 每周检查 pip 清单，随包前端库需另行核对版本。
+- 在与生产相同的平台和 Python 版本上，用独立工具环境运行 `pip-compile --generate-hashes -o requirements.lock requirements.txt`。审查并归档锁文件，在干净的部署环境运行 `python -m pip install --require-hashes -r requirements.lock` 和 `python -m pip check`。更新依赖时重新生成锁文件并回归测试。随包前端库需另行核对版本。
+- Dependabot 每周检查 pip 清单。[版本更新策略](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#versioning-strategy)保留已允许新版的范围。新环境仍可能安装允许范围内的新主版本。安全告警需要在 GitHub 仓库设置中单独启用，按实际部署的锁文件核对公告。
+- 图片预览和 AI 读图会解码 TIFF。新部署建议使用 Python 3.11 或更新版本，并在锁文件中核实 Pillow 至少为 13.0.0，以包含 [TIFF 解码修复](https://github.com/advisories/GHSA-462x-pgg6-55fp)。[Python 3.10 无法安装 Pillow 13](https://pillow.readthedocs.io/en/stable/installation/python-support.html)，旧环境应先在独立虚拟环境验证 Python 升级，迁移前避免处理不可信 TIFF。
+- 升级到 OpenAI SDK 3.x 时，按 [HTTPX2 迁移说明](https://github.com/openai/openai-python/blob/main/httpx2.md)核对操作系统的 CA 证书和反代连接，再验证流式聊天和识别。项目仍直接使用 `httpx`。
 
 ## English
 
@@ -22,7 +25,11 @@ The default listener is now loopback. Put an HTTPS proxy on the same host. For d
 
 Run as a dedicated user with `umask 077` or equivalent ACLs. Review existing permissions separately. Backups are unencrypted archives. Encrypt storage and off-site copies, manage keys separately and retain complete restore chains. Test login, streaming, downloads and restoration of the new full and incremental backups including attachments, chat and journal history in an isolated directory.
 
-Use pip-tools on a matching build platform to create and archive a reviewed lock file with hashes using the commands above. Verify installation with pip check and regression tests. Review the bundled frontend libraries separately from weekly pip updates.
+Use pip-tools on a matching build platform to create and archive a reviewed lock file with hashes using the commands above. Verify installation with pip check and regression tests. Review the bundled frontend libraries separately. Weekly [Dependabot version updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#versioning-strategy) preserve ranges that already allow the release. Fresh installs can still select a new major version. Enable security alerts separately in GitHub and check advisories against the deployed lock file.
+
+Previews and AI image processing decode TIFF files. For new deployments use Python 3.11 or later and verify that the lock file includes Pillow 13.0.0 or later for the [TIFF decoder fix](https://github.com/advisories/GHSA-462x-pgg6-55fp). [Pillow 13 does not support Python 3.10](https://pillow.readthedocs.io/en/stable/installation/python-support.html). Test the Python upgrade in a separate environment and avoid untrusted TIFF files until migration.
+
+When moving to OpenAI SDK 3.x, check system CA certificates and proxy connections against the [HTTPX2 migration guide](https://github.com/openai/openai-python/blob/main/httpx2.md). Verify chat streaming and image recognition. The application still imports `httpx` directly.
 
 [Flask deployment with Waitress](https://flask.palletsprojects.com/en/stable/deploying/waitress/) · [Waitress settings](https://docs.pylonsproject.org/projects/waitress/en/stable/arguments.html)
 
