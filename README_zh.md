@@ -40,7 +40,7 @@
 - **基本信息** — 样品编号、目标产物、实际产物、生长方法、状态（成功/失败/待定/生长中/生长完成）、专属测量标记（电学/磁性/比热）、生长流程与烧制时间记录、结果、备注。列表卡片在目标产物右侧显示方法，下方单独显示实际产物；方法输入框位于烧制时间左侧。复制样品保留方法、清空实际产物；新字段支持检索、Word/CSV/PPTX 导出及 AI 确认修改，随数据库备份。
 - **快捷导航与体验** — 极速的前后样品切换、文本框高度自适应、智能避免自动滚动，及支持保留参考元素的快速复制功能
 - **元素质量计算** — 直观展示当前计算环境（样品ID/产物）；输入元素摩尔比和某参考元素质量，自动计算其余元素称量质量
-- **按语言导出（Word / CSV / PPTX）** — 支持将单一样品报告（双语）导出为 Word (`.docx`)，或批量导出样品至 CSV / PPTX，并根据样品编号、目标产物和状态智能生成文件名。Word 按 `lang` 选择已保存字段（`zh` → `growth_process` / `results`，`en` → `growth_process_en` / `results_en`），不跨语言 fallback。总 CSV/PPTX 导出先打开选样窗口，默认全选当前体系、母体和掺杂筛选结果并在切换筛选时累积保留勾选（同一样品仅导出一次）；选择窗口保持当前列表顺序，实际输出严格按当前顺序的倒序排列，不按时间字段另行排序。CSV 保留原七列顺序，在实际产物之后依次追加材料体系、掺杂元素、自定义标签和母体化合物，并对潜在表格公式注入字符进行安全转义。母体留空时 Word 与 PPTX 均不显示该字段；PPTX 首页为样品总览表，后续每个选中样品一页，标题按状态着色并分区域展示结果、生长流程、生长方法和实际产物。元素比例位于生长流程首行，生长方法与实际产物在中英文导出中保留原文。GET 接口继续导出全部，POST + `sample_ids` 导出勾选样品；未保存草稿不会出现在导出文件中。
+- **按语言导出（Word / CSV / PPTX）** — 支持将单一样品报告（双语）导出为 Word (`.docx`，按样品编号、目标产物和状态生成文件名)，或批量导出样品至 CSV / PPTX（网页批量下载命名为 `samples_export_<lang>_<日期>.csv`/`.pptx`，服务端响应使用带时间戳的 `samples_export_*.csv`/`.pptx`）。Word 按 `lang` 选择已保存字段（`zh` → `growth_process` / `results`，`en` → `growth_process_en` / `results_en`），不跨语言 fallback。总 CSV/PPTX 导出先打开按默认日期排序的选样窗口，默认全选当前体系、母体和掺杂筛选结果并在切换筛选时累积保留勾选（同一样品仅导出一次）；实际 CSV/PPTX 输出严格按该默认日期排序的倒序排列，不继承手动拖拽排序或 `sample_ids` 的传入顺序。CSV 保留原七列顺序，在实际产物之后依次追加材料体系、掺杂元素、自定义标签和母体化合物，并对潜在表格公式注入字符进行安全转义。母体留空时 Word 与 PPTX 均不显示该字段；PPTX 首页为样品总览表，后续每个选中样品一页，标题按状态着色并分区域展示结果、生长流程、生长方法和实际产物。元素比例位于生长流程首行，生长方法与实际产物在中英文导出中保留原文。GET 接口继续导出全部，POST + `sample_ids` 导出勾选样品；未保存草稿不会出现在导出文件中。
 - **实物照片与XRD** — 照片与 XRD 图片上传（支持拍照）、自动生成缩略图（按需加载）、点击放大预览原图，并在图片卡片上提供原文件名下载入口，根据上传自动调整测量状态。PDF 和其他非图片附件统一安全下载后在本地打开。导出 Word 时，图片居中排版、留空隔开，XRD 图片上方展示文件名，实物照片隐藏文件名以保持报告整洁。
 - **EDX 能谱分析** — 上传 EDX 谱图生成缩略图 → 调用视觉模型 API 自动识别 INCA 表格成分，支持 EDX 卡片上下排序，识别失败时保留既有识别结果。
 - **数据与附件区** — 支持上传/下载 `.dat/.csv/.txt/.pdf` 等实验数据文件以及不限格式的其他附件，完美还原原始文件名
@@ -48,7 +48,7 @@
 - **系统级时区配置** — 独立于部署服务器所在地的时区设置，确保前端展示与后端数据库时间无缝一致
 - **双语与响应式设计** — 支持中英文 (i18n) 动态无缝切换；为手机、平板深度优化的独立排版结构和交互体验；提供全屏的宽屏浏览模式
 - **双语结果、生长流程与手动翻译** — 中文和英文结果分别保存到 `results` / `results_en`，中文和英文生长流程分别保存到 `growth_process` / `growth_process_en`。迁移时保留旧中文生长流程，新英文字段初始为空，不会批量翻译。中文界面两个区均显示 `en to cn` 按钮，英文界面均显示 `cn to en`。翻译通过 `POST /api/results/translate` 完成，直接复用 EDX 图片识别使用的同一个 OpenAI-compatible API、client 和配置。翻译只更新当前表单草稿，必须手动点击 Save/保存（manual save）才会写入数据库，不会自动保存（no auto-save）。复制样品时保留中英文两个生长流程字段，但结果字段仍按现有逻辑清空。
-- **安全与生产部署** — 启动时强制校验非默认密码与独立强 `SECRET_KEY`；12 小时 `HttpOnly`/`SameSite=Lax` 登录会话（HTTPS 可开启 `SESSION_COOKIE_SECURE`）；网页写请求强制 `X-Crystal-Request` 与 `Sec-Fetch-Site` 防护；附件仅允许安全栅格图内联预览并附带 `nosniff` 与沙箱 CSP，下载文件名清洗且服务端异常日志脱敏；提供单进程 Waitress 生产模式（`python app.py --production`）、显式 `TRUSTED_PROXY` 配置、停机等待在途备份完成，以及 POSIX 下 `0700`/`0600` 备份与上传目录权限。详见[生产部署与备份说明](docs/deployment.md)。
+- **安全与生产部署** — 启动时拒绝空值或示例值 `LOGIN_PASSWORD`（部署建议使用高强度专用密码），并强制校验至少 32 字符且不与密码、API 令牌或外部客户端密钥复用的独立 `SECRET_KEY`；12 小时 `HttpOnly`/`SameSite=Lax` 登录会话（HTTPS 可开启 `SESSION_COOKIE_SECURE`）；网页写请求强制 `X-Crystal-Request` 与 `Sec-Fetch-Site` 防护；附件仅允许安全栅格图内联预览并附带 `nosniff` 与沙箱 CSP，下载文件名清洗且服务端异常日志脱敏；提供单进程 Waitress 生产模式（`python app.py --production`）、显式 `TRUSTED_PROXY` 配置、停机等待在途备份完成，以及 POSIX 下 `0700`/`0600` 备份与上传目录权限。详见[生产部署与备份说明](docs/deployment.md)。
 - **自动备份** — 整库快照涵盖样品、体系研究记录（含全部版本与独立插图）、聊天记录及操作卡片状态；每日增量记录附件新增、修改和删除，恢复使用完整基线及后续增量链并配套命令行预览与确认。
 
 ## 体系研究记录
@@ -188,8 +188,8 @@ m_B = m_A × (r_B / r_A) × (M_B / M_A)
 | GET | `/api/families/<name>` | 当前研究记录原文 `content` 及版本信息，`<name>` 需 URL 编码（支持外部只读/读写令牌） |
 | POST | `/api/families/rename` | 重命名或合并材料体系（仅限网页登录） |
 | POST | `/api/families/parents/rename` | 重命名或合并指定体系内的母体化合物（仅限网页登录） |
-| GET, PUT, DELETE | `/api/family-note?name=<family>` | 读取、保存（JSON 或最多 8 张新图的 multipart，`If-Match`）或删除零样品体系研究记录（仅限网页登录） |
-| GET | `/api/family-note/history?name=<family>` | 查询研究记录版本历史或查看逐行差异（仅限网页登录） |
+| GET, PUT, DELETE | `/api/family-note?name=<family>` | 读取、保存（JSON 或最多 8 张新图的 multipart）或删除零样品体系研究记录（`PUT` 和 `DELETE` 均须在 `If-Match` 携带当前记录 `ETag`；仅限网页登录） |
+| GET | `/api/family-note/history?name=<family>[&id=<version_id>]` | 查询研究记录版本历史；追加 `&id=<version_id>` 并在 `If-Match` 携带当前记录 `ETag` 可查看逐行差异（仅限网页登录） |
 | GET | `/api/family-note/images/<image_id>` | 读取体系研究记录独立插图（仅限网页登录） |
 | GET | `/api/samples` | 样品列表与组合筛选（`q`、`family`、`parent_compound`、`dopant`、`tag`、`sort`；支持外部只读/读写令牌） |
 | POST | `/api/samples` | 新建样品 |
@@ -215,9 +215,9 @@ m_B = m_A × (r_B / r_A) × (M_B / M_A)
 ## 运行测试
 
 ```bash
-# 后端自动化测试（使用隔离临时数据库与模拟 AI/OAuth 服务）
+# 后端自动化测试（在仓库根目录运行；使用隔离临时数据库与模拟 AI/OAuth 服务）
 pip install -r requirements-dev.txt
-pytest
+python -m pytest
 
 # 前端工作流测试（需 Node.js 与 jsdom）
 node --test tests/workflow.test.cjs
