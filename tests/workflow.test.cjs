@@ -592,6 +592,139 @@ test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t
     assert.equal(el('#journalBack').hidden, false);
 });
 
+test('split view follows source blocks in either direction and remembers the toggle', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const frame = () => new Promise(resolve => w.requestAnimationFrame(resolve));
+    const content = '# First\n\n| Column |\n|---|\n| row |\n\n## End';
+    w.fetch = async url => ({ok: true, json: async () =>
+        url.startsWith('/api/family-note') ? {family: 'A', content, version: 'a'} : []});
+    el('#family').value = 'A';
+    el('#sampleJournal').click();
+    await new Promise(resolve => setImmediate(resolve));
+    el('#journal .btn-primary').click();
+    const input = el('#journalText'), preview = el('.journal-workspace article');
+    const toggle = el('#journalScrollSync');
+    assert.ok(toggle.hidden);
+    const rect = w.HTMLElement.prototype.getBoundingClientRect;
+    w.HTMLElement.prototype.getBoundingClientRect = function() {
+        if (this.matches('.journal-measure span')) {
+            return {top: [0, 120, 240, 390][Array.from(this.parentNode.children).indexOf(this)]};
+        }
+        if (this.dataset.sourceLine) {
+            return {top: ({0: 0, 2: 50, 4: 100, 6: 700})[this.dataset.sourceLine] - preview.scrollTop};
+        }
+        return rect.call(this);
+    };
+    Object.defineProperty(input, 'clientHeight', {value: 100});
+    Object.defineProperty(input, 'scrollHeight', {value: 600});
+    Object.defineProperty(preview, 'scrollHeight', {value: 800});
+    el('#journal [data-mode=split]').click();
+    assert.equal(toggle.hidden, false);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(el('.journal-workspace tbody tr').dataset.sourceLine, '4');
+    for (const [key, top] of [['PageDown', 90], ['PageUp', 0]]) {
+        const e = new w.KeyboardEvent('keydown', {key, cancelable: true});
+        input.dispatchEvent(e);
+        assert.ok(e.defaultPrevented);
+        assert.equal(input.scrollTop, top);
+    }
+    async function move(pane, y) {
+        pane.scrollTop = y;
+        pane.dispatchEvent(new w.Event('scroll'));
+        await frame();
+    }
+    await move(input, 240);
+    assert.equal(preview.scrollTop, 100);
+    await move(preview, 400);
+    assert.equal(input.scrollTop, 315);
+    await move(input, 500);
+    assert.equal(preview.scrollTop, 800);
+    toggle.click();
+    await move(preview, 0);
+    assert.equal(input.scrollTop, 500);
+    assert.equal(w.localStorage.getItem('journalScrollSync'), 'off');
+    el('#journal [data-mode=preview]').click();
+    assert.ok(toggle.hidden);
+    el('#journal [data-mode=split]').click();
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    toggle.click();
+    await frame();
+    assert.equal(preview.scrollTop, 800);
+    assert.equal(input.value, content);
+    assert.equal(el('#journal .btn-primary').disabled, true);
+    assert.equal(el('.journal-measure'), null);
+});
+
+test('journal paste, file selection, preview, save retry and cancel keep images separate', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const revoked = [];
+    let previews = 0, saves = 0;
+    w.URL.createObjectURL = () => 'blob:preview-' + ++previews;
+    w.URL.revokeObjectURL = url => revoked.push(url);
+    const doc = {family: 'A', version: '1', content: ['https://example.test/test.png', 'javascript:x',
+        'blob:bad', 'data:image/png;base64,xxx'].map(src => '![x" onerror="bad](' + src + ')').join(' ')};
+    const rows = [{id: 'S', family: 'A', is_successful: 2, dopants: []}];
+    w.fetch = async (url, options) => {
+        if (options?.method === 'PUT') {
+            saves++;
+            assert.equal(options.headers['If-Match'], '"1"');
+            assert.ok(options.body instanceof w.FormData);
+            const entries = [...options.body.entries()];
+            assert.equal(entries.length, 3);
+            assert.equal(entries[0][0], 'content');
+            assert.equal(entries[1][1].type, 'image/png');
+            if (saves === 1) return {ok: false, status: 409, json: async () => ({error: 'changed'})};
+            doc.content = entries[0][1];
+        }
+        return {ok: true, json: async () => url.startsWith('/api/family-note') ? doc : rows};
+    };
+    await w.editor.loadSampleList();
+    el('#family').value = 'A';
+    el('#sampleJournal').click();
+    await flush();
+    assert.equal(el('#journal img'), null);
+    el('#journal .btn-primary').click();
+    const input = el('#journalText');
+    input.dispatchEvent(new w.Event('paste'));
+    const image = new w.File(['image'], 'drawing.png', {type: 'image/png'});
+    const paste = () => {
+        const event = new w.Event('paste', {cancelable: true});
+        Object.defineProperty(event, 'clipboardData', {value: {files: [image]}});
+        el('#journalText').dispatchEvent(event);
+        assert.ok(event.defaultPrevented);
+    };
+    input.setSelectionRange(0, 0);
+    paste();
+    assert.match(input.value, /^!\[图片说明\]\(\/api\/family-note\/images\/[a-f0-9]{32}\)/);
+    const picker = el('#journal input[type=file]');
+    Object.defineProperty(picker, 'files', {value: [image]});
+    picker.dispatchEvent(new w.Event('change'));
+    el('#journal [data-mode=split]').click();
+    assert.equal(el('#journal article img').getAttribute('src'), 'blob:preview-1');
+    assert.equal(w.document.querySelectorAll('#journal article img').length, 2);
+    assert.equal(saves, 0);
+    const saving = el('#journal .btn-primary').onclick();
+    assert.ok(el('#journalAddImage').disabled);
+    await saving;
+    assert.equal(el('#journalAddImage').disabled, false);
+    assert.equal(el('#journalText'), input);
+    assert.equal(revoked.length, 0);
+    await el('#journal .btn-primary').onclick();
+    assert.equal(saves, 2);
+    assert.equal(revoked.length, 2);
+    assert.match(el('#journal article img').getAttribute('src'), /^\/api\/family-note\/images\//);
+    assert.equal(w.document.querySelectorAll('#journal article img').length, 2);
+    el('#journal .btn-primary').click();
+    paste();
+    w.confirm = () => true;
+    el('#journal .journal-head button').click();
+    assert.equal(revoked.length, 3);
+    assert.equal(saves, 2);
+});
+
 test('cancel opening a journal during sample save keeps the new version', async t => {
     const w = await openEditor(t);
     const writes = [], requests = [];
@@ -672,7 +805,8 @@ test('legacy rows, empty journal export and conflicts in history and edit mode',
     const past = {...note, id: 1, content: 'first'};
     w.fetch = async (url, options = {}) => {
         if (url.endsWith('id=2') || options.method === 'PUT') {
-            return {status: 409, json: async () => ({error: '研究记录已变化，请重新加载'})};
+            return {status: 409, headers: new w.Headers({'Content-Type': 'Application/JSON; charset=UTF-8'}),
+                json: async () => ({error: '研究记录已变化，请重新加载'})};
         }
         return {ok: true, json: async () =>
             url.startsWith('/api/samples') ? [{id: 'old', family: 'A', created_at: null, is_successful: null},

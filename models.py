@@ -38,6 +38,9 @@ def init_db():
     conn = get_db()
     cursor = conn.cursor()
 
+    # Enable page reclamation on new databases without rebuilding existing installations.
+    if cursor.execute('PRAGMA page_count').fetchone()[0] == 0:
+        cursor.execute('PRAGMA auto_vacuum=INCREMENTAL')
     cursor.executescript("""
         CREATE TABLE IF NOT EXISTS samples (
             id TEXT PRIMARY KEY,
@@ -76,6 +79,14 @@ has_pdf INTEGER DEFAULT 0,
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS family_history ON family_versions (family, id);
+
+        CREATE TABLE IF NOT EXISTS family_images (
+            id TEXT PRIMARY KEY,
+            family TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            data BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS journal_images_by_family ON family_images (family);
 
         CREATE TABLE IF NOT EXISTS photos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
