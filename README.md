@@ -80,8 +80,10 @@ Compare a past version with the current text or restore it as a new version. Ren
 
 ### 1. Install Dependencies
 
+Crystal Manager requires **Python 3.11 or later** and **Pillow 13.0.0 or later**. If upgrading from Python 3.10 or earlier, [create a new virtual environment before switching the service](docs/deployment.md#english).
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Create Configuration

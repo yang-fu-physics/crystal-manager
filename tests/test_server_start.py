@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import subprocess
 import sys
 from unittest.mock import Mock
 
@@ -8,6 +9,16 @@ import pytest
 import app as routes
 import backup
 from conftest import test_config
+
+
+def test_old_python_exits_before_importing_dependencies():
+    result = subprocess.run(
+        [sys.executable, "-E", "-S", "-c", "import sys; sys.version_info = (3, 10); import app"],
+        cwd=Path(routes.__file__).parent, capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert "Python 3.11 or newer" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 @pytest.mark.parametrize("production", [True, False])

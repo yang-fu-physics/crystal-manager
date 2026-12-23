@@ -80,8 +80,10 @@
 
 ### 1. 安装依赖
 
+Crystal Manager 要求 **Python 3.11 及以上**和 **Pillow 13.0.0 及以上**。如果旧版使用 Python 3.10 或更早版本，请先[新建虚拟环境并验证，再切换服务](docs/deployment.md#升级现有服务)。
+
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. 创建配置文件
