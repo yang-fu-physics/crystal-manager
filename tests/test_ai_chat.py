@@ -167,6 +167,7 @@ def test_expired_proposal_is_rejected(client, install_ai, monkeypatch):
 
 
 @pytest.mark.parametrize('changes', [
+    {'parent_compound': None}, {'parent_compound': 'unclassified'}, {'parent_compound': 'P' * 121},
     {'unknown_field': 'x'}, {'status': True}, {'has_xrd': 9}, {'sintering_duration': -1},
     {'sintering_start': 'not a date'}, {'sintering_start': '2026-10-18T08:00Z'},
     {'element_ratios': [{'element': 'Xx', 'ratio': 1, 'is_reference': True}]},

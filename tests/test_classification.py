@@ -96,18 +96,26 @@ def test_parent_migration_and_search(client, monkeypatch):
     assert ids(parent_compound='unclassified') == {'A', 'legacy'}
 
 
-def test_parent_rename_checks_both_memberships_and_protects_drafts(client):
+def test_parent_rename_checks_both_memberships_and_protects_drafts(client, monkeypatch):
     for key, name in [('A', 'P'), ('B', 'Q'), ('C', 'P')]:
         models.create_sample(dict(id=key, family='Other' if key == 'C' else 'M', parent_compound=name))
     tag = {'If-Match': client.get('/api/samples/A').headers['X-Sample-Version']}
     url = '/api/families/parents/rename'
     data = dict(family='M', source='P', target='Q', source_ids=['A'], target_ids=['B'], sample_id='A', merge=True)
+    for change in [dict(source_ids=['A', 'A']), dict(target_ids=['B', 'B']), dict(target_ids='B'),
+                   dict(source_ids=[1]), dict(target_ids=[None]), dict(merge=1), dict(merge='false')]:
+        assert client.post(url, json={**data, **change}).status_code == 400
+    assert client.post(url, json={k: v for k, v in data.items() if k != 'merge'}).status_code == 400
     for change in [dict(source_ids=['C']), dict(target_ids=['C']), dict(target_ids=[], merge=False), dict(merge=False)]:
         assert client.post(url, json={**data, **change}).status_code == 409
     assert client.post(url, json=dict(data, target=' ')).status_code == 400
     assert models.get_sample('A')['parent_compound'] == 'P'
+    later = test_config.get_local_now() + timedelta(minutes=1)
+    monkeypatch.setattr(test_config, 'get_local_now', lambda: later)
     result = client.post(url, json=data, headers=tag)
-    assert result.json['changed'] == 1
+    assert result.json == {'changed': 1, 'updated_at': later.isoformat()}
+    assert models.get_sample('A')['updated_at'] == later.isoformat()
+    assert models.get_sample('B')['updated_at'] != later.isoformat()
     assert models.get_sample('A')['parent_compound'] == 'Q'
     assert models.get_sample('C')['parent_compound'] == 'P'
     assert client.put('/api/samples/A', headers=tag, json=dict(parent_compound='P')).status_code == 409

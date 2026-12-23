@@ -286,8 +286,9 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
 ## 5. 常见错误排查
 
 - **`HTTP 301/302/307/308 Refused to follow HTTP redirect`**：检查 `CRYSTAL_MANAGER_URL` 是否应改为最终 HTTPS 域名，客户端刻意拒绝重定向以防止令牌泄露。
+- **`HTTP 400` 母体值无效**：`parent_compound="unclassified"` 只用于筛选。提案写入该值或 `null` 会被拒绝。清空时写 `""`，保留原值时省略该字段。
 - **`HTTP 400 方案没有改变任何字段`**：某条 `update` 提交值与数据库原值相同；先剔除无变化项。
 - **`HTTP 400 待替换原文必须唯一匹配`**：`replace` 的 `old_text` 在当前正文出现 0 次或 ≥2 次；扩大上下文再提交。
-- **`HTTP 403 读写令牌仅允许...`**：调用了外部令牌禁止的端点（如删除、体系合并/重命名、历史版本、直接写库）；引导用户在网页端操作。
+- **`HTTP 403 读写令牌仅允许...`**：调用了外部令牌禁止的端点（如删除、体系或母体合并/重命名、历史版本、直接写库）。母体改名与合并（`POST /api/families/parents/rename`）仅限网页「材料体系管理」中的「管理母体」。
 - **`HTTP 403 只读令牌仅允许...`**：使用了只读令牌，或服务端 `READ_WRITE_API_TOKEN` 与 `READ_ONLY_API_TOKEN` 相同。
 - **`HTTP 409 请先读取该体系最新研究记录并提供 version`**：缺少或过期的 `family_note.version`；重新调用 `GET /api/families/<name>` 后重试。

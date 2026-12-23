@@ -129,6 +129,9 @@ def test_writer_only_accesses_reader_routes_and_submission_even_with_cookie(clie
 def test_invalid_batch_leaves_no_partial_conversations(app, writer, monkeypatch):
     monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', '')
     client = app.test_client()
+    for value in (None, 'unclassified', 'P' * 121):
+        invalid = dict(CREATE, sample_id='other', changes=dict(parent_compound=value))
+        assert client.post('/api/proposals', headers=writer, json={'operations': [CREATE, invalid]}).status_code == 400
     for operations in ([], [CREATE, CREATE], [CREATE, dict(CREATE, operation='delete')],
                        [dict(CREATE, sample_id=str(i)) for i in range(11)]):
         assert client.post('/api/proposals', headers=writer, json={'operations': operations}).status_code == 400

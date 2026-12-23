@@ -2411,6 +2411,8 @@ body:has(.sidebar.open, .sidebar.is-fullscreen) #aiChatToggle { display: none; }
 .export-selection-toolbar { justify-content: space-between; }
 .export-selection-toolbar button { font-size: 15px !important; padding: 6px 8px; }
 @media (max-width: 600px) {
+    .export-filters:has(#exportParent:not([hidden])) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    #exportParent:not([hidden]) + #exportDopant { grid-column: 1 / -1; }
     .export-selection-toolbar button { font-size: 14px !important; padding: 5px; }
     .export-selection-footer button { font-size: 15px !important; }
     .export-selection-dialog { overflow-y: auto; }

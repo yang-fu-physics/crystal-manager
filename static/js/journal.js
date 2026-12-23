@@ -265,9 +265,12 @@ const journal = (() => {
             filters.innerHTML = '<small>' + label + '</small>';
             for (const [key, count] of options) {
                 const chip = button(filterLabel(key, type) + ' ' + count, () => {
-                    familyFilter = doc.family;
-                    parentFilter = type === 'parent' ? (key === parent ? '' : key) : parent;
-                    dopantFilter = type === 'dopant' ? (key === active ? '' : key) : active;
+                    if (familyFilter !== doc.family) {
+                        familyFilter = doc.family;
+                        parentFilter = dopantFilter = '';
+                    }
+                    if (type === 'parent') parentFilter = key === parentFilter ? '' : key;
+                    else dopantFilter = key === dopantFilter ? '' : key;
                     expanded.clear();
                     loadSampleList(searchInput.value);
                 }, 'journal-chip');

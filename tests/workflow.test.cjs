@@ -286,9 +286,15 @@ test('classification chips, tag substring, copy and filter isolation', async t =
     assert.equal(el('family').value, 'NiBiTe');
     assert.equal(el('parentCompound').value, 'Base');
     assert.equal(el('parentOptions').firstChild.value, 'Base');
+    let changes = 0;
+    el('parentCompound').addEventListener('input', () => changes++);
+    el('targetProduct').value = '';
+    el('useTarget').click();
     el('targetProduct').value = 'Target';
     assert.equal(el('parentCompound').value, 'Base');
     el('useTarget').click();
+    el('useTarget').click();
+    assert.equal(changes, 1);
     assert.equal(el('parentCompound').value, 'Target');
     el('tags').value = '复现';
     el('tags').dispatchEvent(new w.Event('input'));
@@ -844,6 +850,7 @@ test('delete conflicts refresh the version and remove deletion when a sample is 
     w.confirm = () => true;
     const versions = [];
     w.fetch = async (url, options = {}) => {
+        if (url.startsWith('/api/samples')) return {ok: true, json: async () => []};
         if (options.method === 'DELETE') {
             versions.push(options.headers['If-Match']);
             return {status: 409, json: async () => ({error: versions.length === 1 ?
@@ -1051,7 +1058,7 @@ test('parent merge requires confirmation and keeps unsaved fields and current ve
     w.editor.notes.value = 'draft';
     el('manageFamilies').click();
     await new Promise(resolve => setImmediate(resolve));
-    [...dialog.querySelectorAll('button')].find(b => b.textContent === '管理母体').click();
+    await [...dialog.querySelectorAll('button')].find(b => b.textContent === '管理母体').onclick();
     [...dialog.querySelectorAll('.family-action')].find(r => r.textContent.startsWith('Old')).querySelector('button').click();
     dialog.querySelector('input').value = 'New';
     dialog.querySelector('footer button:last-child').click();
@@ -1068,4 +1075,123 @@ test('parent merge requires confirmation and keeps unsaved fields and current ve
     assert.equal(w.editor.notes.value, 'draft');
     await w.editor.saveSample();
     assert.equal(writes[1].headers['If-Match'], '"v2"');
+});
+
+
+test('switching families resets shared and unspecified parents in sidebar and export', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById(id);
+    const rows = ['A', 'B'].flatMap(family => ['P', 'Q', ''].map((parent_compound, i) =>
+        ({id: family + i, family, parent_compound, dopants: []})));
+    w.fetch = async () => ({ok: true, json: async () => rows});
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    async function choose(id, title) {
+        el(id).click();
+        el('classificationMenu').querySelector('[title="' + title + '"]').click();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    for (const label of ['P', '未指定']) {
+        await choose('byFamily', 'A');
+        await choose('byParent', label);
+        await choose('byFamily', 'A');
+        assert.equal(el('byParent').title, label);
+        const opening = w.editor.openExportSelection('csv');
+        assert.ok(el('exportParent').hidden);
+        await opening;
+        assert.equal(el('exportParent').value, label === 'P' ? 'P' : 'unclassified');
+        el('exportFamily').value = 'B';
+        el('exportFamily').onchange();
+        assert.equal(el('exportParent').value, '');
+        assert.equal(el('exportSelectionList').querySelectorAll('label:not([hidden])').length, 3);
+        assert.equal(el('exportSelectionList').querySelectorAll('input:checked').length, 1);
+        await choose('byFamily', 'B');
+        assert.equal(el('byParent').title, '全部母体');
+        assert.equal(el('sampleList').children.length, 3);
+    }
+});
+
+test('missing parent on export refresh never broadens the selection', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById(id);
+    let rows = [{id: '1', family: 'M', parent_compound: 'P'}, {id: '2', family: 'M', parent_compound: ''}];
+    w.fetch = async () => ({ok: true, json: async () => rows});
+    w.editor.bindClassification();
+    await w.editor.loadSampleList();
+    for (const [id, title] of [['byFamily', 'M'], ['byParent', 'P']]) {
+        el(id).click();
+        el('classificationMenu').querySelector('[title="' + title + '"]').click();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    rows = rows.slice(1);
+    await w.editor.openExportSelection('pptx');
+    assert.equal(el('exportParent').hidden, false);
+    assert.equal(el('exportParent').selectedOptions[0].textContent, 'P (0)');
+    assert.equal(el('exportSelectionList').querySelectorAll('input:checked').length, 0);
+    assert.ok(el('exportSelectionConfirmBtn').disabled);
+});
+
+test('rapid journal filter clicks preserve both selections before list refresh', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById(id);
+    const rows = [['P', 'Ru'], ['Q', 'Ru'], ['P', 'Rh']].map(([parent_compound, d], i) =>
+        ({id: 'S' + i, family: 'M', parent_compound, dopants: [d], is_successful: 1}));
+    w.fetch = async url => ({ok: true, json: async () => url.startsWith('/api/family-note')
+        ? {family: 'M', content: 'Shared', version: 'a'} : rows});
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    await w.editor.loadSampleList();
+    el('family').value = 'M';
+    el('sampleJournal').click();
+    await tick();
+    const click = text => [...el('journalOverview').querySelectorAll('.journal-filters button')]
+        .find(b => b.textContent.startsWith(text + ' ')).click();
+    for (const order of [['P', 'Ru'], ['Ru', 'P']]) {
+        order.forEach(click);
+        await tick();
+        assert.equal(el('byParent').title, 'P');
+        assert.equal(el('byDopant').title, 'Ru');
+        assert.equal(el('sampleList').children.length, 1);
+        assert.equal(el('journalOverview').querySelectorAll('.status-dot').length, 1);
+        order.forEach(click);
+        await tick();
+        assert.equal(el('sampleList').children.length, 3);
+    }
+});
+
+test('parent management refreshes on entry and reconfirms changed members after 409', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById(id);
+    const dialog = el('familyDialog');
+    dialog.showModal = () => { dialog.open = true; };
+    const requests = [];
+    let rows = [{id: '1', family: 'M', parent_compound: ''}];
+    w.fetch = async (url, options) => {
+        if (url === '/api/families') return {ok: true, json: async () => [{name: 'M', count: rows.length}]};
+        if (url !== '/api/families/parents/rename') return {ok: true, json: async () => rows};
+        requests.push(JSON.parse(options.body));
+        rows = [rows[1], {id: '3', family: 'M', parent_compound: 'New'}];
+        return {ok: false, status: 409, json: async () => ({error: 'changed'})};
+    };
+    await w.editor.loadSampleList();
+    rows = [{id: '1', family: 'M', parent_compound: 'Old'}];
+    await w.editor.manageFamilies();
+    rows = [...rows, {id: '2', family: 'M', parent_compound: 'Old'}];
+    await [...dialog.querySelectorAll('button')].find(b => b.textContent === '管理母体').onclick();
+    assert.equal(dialog.querySelector('.family-action small').textContent, '2 个样品');
+    dialog.querySelector('.family-action button').click();
+    dialog.querySelector('input').value = 'New';
+    const next = () => dialog.querySelector('footer button:last-child').click();
+    next();
+    next();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].merge, false);
+    assert.deepEqual(requests[0].source_ids, ['1', '2']);
+    assert.match(dialog.textContent, /确认合并母体/);
+    assert.match(dialog.querySelector('[role=alert]').textContent, /重新核对/);
+    next();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests[1].merge, true);
+    assert.deepEqual(requests[1].source_ids, ['2']);
+    assert.deepEqual(requests[1].target_ids, ['3']);
 });

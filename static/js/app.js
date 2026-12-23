@@ -122,6 +122,7 @@ const translations = {
             parentHint: "Enter a new name or merge into an existing parent in this family.", confirmParent: "Confirm parent compound change · {0}?",
             parentScope: "Update {1} samples in {0} only. Other families and the journal stay unchanged.",
             parentConflict: "Parents or sample membership changed. Please review again.",
+            parentFailed: "Could not update the parent compound. Please review the change.",
             dopants: "Dopants",
             tags: "Tags",
             enterFamily: "Select or enter a family",
@@ -557,8 +558,10 @@ function showFilterMenu(button) {
         option.classList.toggle('selected', key === (family ? familyFilter : parent ? parentFilter : dopantFilter));
         option.onclick = () => {
             filterMenu.hidden = true;
-            if (family) familyFilter = key;
-            else if (parent) parentFilter = key;
+            if (family) {
+                if (key !== familyFilter) parentFilter = '';
+                familyFilter = key;
+            } else if (parent) parentFilter = key;
             else dopantFilter = key;
             loadSampleList(searchInput.value);
         };
@@ -592,7 +595,7 @@ function classificationBadges(sample) {
 }
 
 function hasListFilter() {
-    return Boolean(familyFilter || dopantFilter || searchInput.value.trim());
+    return Boolean(familyFilter || parentFilter || dopantFilter || searchInput.value.trim());
 }
 
 function suggestChips(input) {
@@ -623,8 +626,11 @@ function bindClassification() {
         if (parentInput.value.trim()) showToast(classificationText('checkParent'), 'warning');
     });
     document.getElementById('useTarget').onclick = () => {
-        if (targetProductInput.value.trim()) parentInput.value = targetProductInput.value.trim();
-        parentInput.dispatchEvent(new Event('input', {bubbles: true}));
+        const target = targetProductInput.value.trim();
+        if (target && parentInput.value !== target) {
+            parentInput.value = target;
+            parentInput.dispatchEvent(new Event('input', {bubbles: true}));
+        }
         parentInput.focus();
     };
     undopedButton.onclick = () => {
@@ -677,10 +683,12 @@ async function manageFamilies(retry, scope = '') {
     const title = document.getElementById('familyDialogTitle');
     const body = document.getElementById('familyDialogBody');
     const error = familyDialog.querySelector('[role=alert]');
+    const wasOpen = familyDialog.open;
+    if (!retry && !await loadSampleList(searchInput.value, true)) return;
     const scoped = scope ? catalog.filter(s => s.family === scope && s.parent_compound) : [];
     const entries = scope ? [...familyOptions(scoped, 'parent_compound')].filter(([key]) => key)
         .map(([name, count]) => ({name, count})) : await journal.families();
-    if (!entries) return;
+    if (!entries || (wasOpen && !familyDialog.open)) return;
     const counts = new Map(entries.map(row => [row.name, row.count]));
     const versions = new Map(entries.map(row => [row.name, row.version]));
     title.textContent = scope ? scope + ' · ' + classificationText('manageParents') : classificationText('manage');
@@ -785,13 +793,16 @@ async function manageFamilies(retry, scope = '') {
                 });
                 const result = await response.json();
                 if (response.status === 409) {
-                    await loadSampleList(searchInput.value, true);
+                    if (!await loadSampleList(searchInput.value, true)) return;
                     if (!familyDialog.open || !confirm.isConnected) return;
                     const message = scope ? classificationText('parentConflict') : t('journal.mergeConflict');
                     await manageFamilies({source, target, message}, scope);
                     return;
                 }
-                if (!response.ok) throw new Error(journal.errorMessage(result.error));
+                if (!response.ok) {
+                    if (scope && currentLang === 'en') throw new Error(classificationText('parentFailed'));
+                    throw new Error(journal.errorMessage(result.error));
+                }
                 if (original === originalData && version === sampleETag && sampleVersion(response)) {
                     const input = scope ? parentInput : familyInput;
                     if (input.value.trim() === source && (!scope || familyInput.value.trim() === scope)) input.value = target;
@@ -1333,7 +1344,7 @@ async function loadSampleList(query = '', refreshCatalog = false) {
                     </svg>
                     <p>${hasListFilter() ? t('messages.noMatch') : t('messages.noSamples')}</p>
                 </li>`;
-            return;
+            return true;
         }
 
         const isManual = sortMode === 'manual';
@@ -1376,6 +1387,7 @@ async function loadSampleList(query = '', refreshCatalog = false) {
 
         // 更新编辑排序按钮可见性
         updateReorderBtn();
+        return true;
     } catch (e) {
         console.error(t('messages.loadListFailed'), e);
         showToast(t('messages.loadListFailed'), 'error');
@@ -2699,7 +2711,11 @@ function refreshExportFilters(parent, dopant, initial = false) {
 function renderExportSelectionSamples(samples) {
     if (!exportSelectionList) return;
     exportSelectionList.replaceChildren();
-    exportFamily.onchange = exportParent.onchange = () => {
+    exportFamily.onchange = () => {
+        refreshExportFilters('', exportDopant.value);
+        filterExportRows();
+    };
+    exportParent.onchange = () => {
         refreshExportFilters(exportParent.value, exportDopant.value);
         filterExportRows();
     };
@@ -2761,6 +2777,7 @@ async function openExportSelection(format) {
     exportSelectionCount.textContent = '';
     exportSelectionConfirmBtn.textContent = t('exportSelection.confirm');
     exportFamily.replaceChildren();
+    exportParent.hidden = true;
     exportParent.replaceChildren();
     exportDopant.replaceChildren();
     exportSelectionSelectAllBtn.disabled = true;

@@ -71,7 +71,7 @@ const chatCopy = {
     },
 };
 const chatFields = {
-    family: ['材料体系', 'Family'], parent_compound: ['母体化合物', 'Parent Compound'],
+    family: ['材料体系', 'Family'], parent_compound: ['母体化合物', 'Parent compound'],
     dopants: ['掺杂元素', 'Dopants'], tags: ['自定义标签', 'Tags'],
     target_product: ['目标产物', 'Target product'], status: ['状态', 'Status'],
     growth_method: ['生长方法', 'Growth method'], actual_product: ['实际产物', 'Actual product'],

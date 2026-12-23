@@ -52,7 +52,9 @@ READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 
 母体支持独立检索，例如 `GET /api/samples?parent_compound=PrB4`。`parent_compound=unclassified` 只匹配未指定母体的记录。研究记录、历史、插图及 `selected_family` 均按完整体系共享。
 
-AI 读取、内置提案和外部 `POST /api/proposals` 支持 `family`、`parent_compound`、`dopants`、`tags`。体系和母体各限 120 个字符。母体去除首尾空白后存储，传 `""` 清空，不可写入 `unclassified`。母体和掺杂相互独立，只按操作者明确指示分组。信息不足时保留原值并询问，不从目标、化学式或固溶关系推断。每个样品最多 50 个标签，每个标签最多 60 个字符。元素须在摩尔质量表中，保存时规范大小写、去重并排序。掺杂未知为 `null`，明确未掺杂为 `[]`。不得依据助熔剂或配料差异自动判定掺杂。旧客户端省略这些字段时保留原值。每批最多 10 个样品，逐个确认后才写入。只读令牌不能改名或合并体系。
+AI 读取、内置提案和外部 `POST /api/proposals` 支持 `family`、`parent_compound`、`dopants`、`tags`。体系和母体各限 120 个字符。母体去除首尾空白后存储，传 `""` 清空，不可写入 `unclassified`。母体和掺杂相互独立，只按操作者明确指示分组。信息不足时保留原值并询问，不从目标、化学式或固溶关系推断。每个样品最多 50 个标签，每个标签最多 60 个字符。元素须在摩尔质量表中，保存时规范大小写、去重并排序。掺杂未知为 `null`，明确未掺杂为 `[]`。不得依据助熔剂或配料差异自动判定掺杂。旧客户端省略这些字段时保留原值。每批最多 10 个样品，逐个确认后才写入。向提案写入 `parent_compound=null` 或 `parent_compound="unclassified"` 会导致整批返回 `400`。
+
+体系和母体的重命名、合并仅限登录后在网页「材料体系管理」中执行。只读和读写令牌访问 `POST /api/families/rename` 或 `POST /api/families/parents/rename` 均返回 `403`。
 
 AI 搜索每页返回 20 条摘要，`total`、`status_counts`、`undecided` 和 `success_rate` 均按全部命中样品计算。状态键 0 到 4 依次为失败、成功、待定、生长中、生长完成。后三种计为未判定。成功率为成功数除以成功与失败数之和，取值 0 到 1，没有已判定样品时为 `null`。
 

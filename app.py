@@ -311,19 +311,23 @@ def rename_parent():
     if not family or not source or not target or source == target:
         raise BadRequest('请选择体系并填写两个不同的母体名称')
 
+    if type(data.get('merge')) is not bool:
+        raise BadRequest('merge 必须为布尔值')
+    for field in ('source_ids', 'target_ids'):
+        ids = data.get(field)
+        if (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise BadRequest('样品编号必须是不重复的字符串列表')
+
     with models.transaction() as conn:
         # Compare membership, not only counts: a sample may have been swapped during confirmation.
         members = {source: set(), target: set()}
         for row in conn.execute('SELECT id, parent_compound FROM samples WHERE family=? AND parent_compound IN (?, ?)',
                                 (family, source, target)):
             members[row['parent_compound']].add(row['id'])
-        for field, name in [('source_ids', source), ('target_ids', target)]:
-            ids = data.get(field)
-            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-                raise BadRequest('请提供待确认的样品编号')
-            if set(ids) != members[name]:
-                raise Conflict('样品范围已改变，请重新确认')
-        if not members[source] or data.get('merge') is not bool(members[target]):
+        if set(data['source_ids']) != members[source] or set(data['target_ids']) != members[target]:
+            raise Conflict('样品范围已改变，请重新确认')
+        if not members[source] or data['merge'] != bool(members[target]):
             raise Conflict('母体已改变，请重新确认')
         active = data.get('sample_id')
         sample = (models.get_sample(active, conn=conn)
