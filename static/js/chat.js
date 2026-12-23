@@ -1,5 +1,7 @@
 const chatCopy = {
     zh: {
+        review: '外部 AI · 修改审核', reviewHint: '按批次逐卡审核。新提交不会替代旧方案，待确认卡片有效期 30 分钟。',
+        older: '更早批次', newer: '较新批次', latest: '最新批次', pendingCount: '待确认',
         title: 'AI 样品助手', close: '收起助手', history: '聊天记录',
         resize: '调整助手宽度（方向键调节，双击恢复默认）',
         notice: '支持上传、粘贴和读取已存图片；每个样品分别确认保存。',
@@ -34,6 +36,8 @@ const chatCopy = {
     },
     en: {
         title: 'AI Sample Assistant', close: 'Close assistant', history: 'Chat history',
+        review: 'External AI · Review', reviewHint: 'Review each card separately within 30 minutes. New batches keep earlier proposals active.',
+        older: 'Older', newer: 'Newer', latest: 'Latest', pendingCount: 'pending',
         resize: 'Resize assistant (arrow keys to adjust, double-click to reset)',
         notice: 'Upload, paste or read saved images. Confirm each sample separately.',
         inputLabel: 'What would you like to find or change?', placeholder: 'For example: change this sample’s sintering duration to 72 hours',
@@ -139,7 +143,7 @@ function setChatOpen(open) {
     if (chatSmallScreen.matches && open) chatPanel.setAttribute('aria-modal', 'true');
     else chatPanel.removeAttribute('aria-modal');
     updateChatContext();
-    if (open) chatInput.focus({preventScroll: true});
+    if (open) (chatConversation?.external_review ? chatConversations : chatInput).focus({preventScroll: true});
     else chatLauncher.focus({preventScroll: true});
 }
 function setChatWidth(width, remember = false) {
@@ -163,15 +167,16 @@ function chatIsNearBottom() {
 }
 function setChatBusy(busy, status = '') {
     chatBusy = busy;
-    chatSend.disabled = busy || !chatConversation;
+    const review = chatConversation?.external_review;
+    const unavailable = busy || !chatConversation || review;
+    chatSend.disabled = unavailable;
     chatSend.hidden = Boolean(chatReplyController);
     chatStop.hidden = chatStop.disabled = !chatReplyController;
     chatReset.disabled = busy;
     chatConversations.disabled = busy;
     chatRefresh.disabled = busy;
-    chatDelete.disabled = busy || !chatConversation;
-    chatInput.disabled = busy || !chatConversation;
-    chatAttach.disabled = chatImageInput.disabled = busy || !chatConversation;
+    chatDelete.disabled = chatInput.disabled = chatAttach.disabled = chatImageInput.disabled = unavailable;
+    chatPanel.querySelectorAll('.ai-review-pages button').forEach(b => { b.disabled = busy; });
     chatImagePreviews.querySelectorAll('button').forEach(button => { button.disabled = busy; });
     chatStatus.textContent = status;
     document.getElementById('aiChatForm').setAttribute('aria-busy', String(busy));
@@ -309,8 +314,10 @@ async function readChatReply(options, onEvent) {
 function renderChatConversations() {
     chatConversations.replaceChildren();
     chatConversationList.forEach(conversation => {
-        const option = chatElement('option', '', (conversation.title || chatText('reset')) +
-            ' · ' + conversation.updated_at.slice(5, 16).replace('T', ' '));
+        const label = conversation.external_review
+            ? chatText('review') + ' · ' + chatText('pendingCount') + ' ' + conversation.pending_count
+            : (conversation.title || chatText('reset')) + ' · ' + conversation.updated_at.slice(5, 16).replace('T', ' ');
+        const option = chatElement('option', '', label);
         option.value = conversation.id;
         chatConversations.append(option);
     });
@@ -324,17 +331,20 @@ function setChatConversation(conversation, render = true) {
     chatConversation = conversation;
     const {messages, ...summary} = conversation;
     chatConversationList = [summary, ...chatConversationList.filter(item => item.id !== conversation.id)]
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        .sort((a, b) => Number(!!b.external_review) - Number(!!a.external_review) ||
+            b.updated_at.localeCompare(a.updated_at));
     localStorage.setItem('crystal-chat-conversation', conversation.id);
     renderChatConversations();
     if (render) renderChatConversation();
 }
-async function loadChatConversation(id) {
-    setChatConversation(await chatRequest('/api/chat/conversations/' + encodeURIComponent(id)));
+async function loadChatConversation(id, batch) {
+    const query = batch ? '?batch=' + encodeURIComponent(batch) : '';
+    setChatConversation(await chatRequest('/api/chat/conversations/' + encodeURIComponent(id) + query));
 }
 async function loadAvailableChatConversation(preferredId) {
     await loadChatConversations();
-    const selected = chatConversationList.find(conversation => conversation.id === preferredId) || chatConversationList[0];
+    const selected = chatConversationList.find(conversation => conversation.id === preferredId) ||
+        chatConversationList.find(conversation => !conversation.external_review) || chatConversationList[0];
     const previousId = chatConversation ? chatConversation.id : null;
     if (selected) await loadChatConversation(selected.id);
     else setChatConversation(await chatRequest('/api/chat/conversations', {method: 'POST'}));
@@ -343,8 +353,48 @@ async function loadAvailableChatConversation(preferredId) {
         clearPendingChatImages();
     }
 }
+function renderReviewPage() {
+    const groups = [];
+    for (const message of chatConversation.messages) {
+        if (message.role === 'user') {
+            const group = chatElement('section', 'ai-review-batch');
+            group.dataset.batchId = message.id;
+            group.append(chatElement('time', '', message.created_at.slice(0, 16).replace('T', ' ')),
+                chatElement('strong', '', message.content));
+            groups.push(group);
+        } else {
+            groups[groups.length - 1].append(chatProposalCard(message));
+        }
+    }
+    chatMessages.append(...groups.reverse());
+    const pages = chatElement('div', 'ai-review-pages');
+    for (const key of ['latest', 'newer', 'older']) {
+        const cursor = chatConversation[key];
+        if (key === 'latest' ? !chatConversation.newer : !cursor) continue;
+        const button = chatElement('button', 'ai-chat-button', chatText(key));
+        button.type = 'button';
+        button.onclick = async () => {
+            if (chatBusy) return;
+            setChatBusy(true, chatText('loading'));
+            try {
+                await loadChatConversation(chatConversation.id, cursor);
+            } catch (error) {
+                appendChatMessage('assistant', error.message, true);
+            } finally { setChatBusy(false); }
+        };
+        pages.append(button);
+    }
+    chatStatus.after(pages);
+    chatMessages.scrollTop = 0;
+}
+
 function renderChatConversation() {
     chatMessages.replaceChildren();
+    const review = !!chatConversation.external_review;
+    chatPanel.classList.toggle('ai-review', review);
+    chatPanel.querySelector('.ai-review-pages')?.remove();
+    chatPanel.querySelector('.ai-chat-notice').textContent = chatText(review ? 'reviewHint' : 'notice');
+    if (review) return renderReviewPage();
     if (!chatConversation.messages.length) { showChatWelcome(); return; }
     chatConversation.messages.forEach(message => {
         if (message.content || message.images?.length) appendChatMessage(message.role, message.content, false, message.images);
@@ -356,7 +406,7 @@ function updateChatProposal(message, state, data) {
     const version = data.conversation_version;
     // Claiming and completing this card each increments the revision once.
     // Leave our revision stale if another device changed the conversation too.
-    if (version.revision === chatConversation.revision + 2) {
+    if (chatConversation.external_review || version.revision === chatConversation.revision + 2) {
         setChatConversation({...chatConversation, ...version}, false);
     }
     Object.assign(message, {
@@ -419,7 +469,8 @@ function chatProposalCard(message) {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({token: proposal.token}),
             });
-            setChatConversation(conversation);
+            if (chatConversation.external_review) updateChatProposal(message, 'cancelled', conversation);
+            else setChatConversation(conversation);
         } catch (error) {
             outcome.textContent = error.message;
         } finally { setChatBusy(false); }
@@ -487,7 +538,7 @@ function chatProposalCard(message) {
 async function sendChatMessage(event) {
     event.preventDefault();
     const draft = chatInput.value.trim();
-    if ((!draft && !chatPendingImages.length) || chatBusy) return;
+    if ((!draft && !chatPendingImages.length) || chatBusy || chatConversation.external_review) return;
     const content = draft || chatText('imagePrompt');
     appendChatMessage('user', content, false, chatPendingImages);
     chatInput.value = '';
@@ -554,14 +605,14 @@ async function sendChatMessage(event) {
     }
 }
 function openReviewLink() {
-    const review = /^#review=([a-f0-9]{32})$/.exec(location.hash);
+    const review = /^#review=([a-f0-9]{32})(?:&batch=([a-f0-9]{32}))?$/.exec(location.hash);
     if (!review || chatBusy) return;
     // Consume this link before loading so a newer link can wait for the current request.
     history.replaceState(history.state, '', location.pathname + location.search);
-    initializeChat(review[1]);
+    initializeChat(review[1], review[2]);
     return true;
 }
-async function initializeChat(reviewId) {
+async function initializeChat(reviewId, batch) {
     setChatBusy(true, chatText('loading'));
     try {
         if (!reviewId) {
@@ -572,9 +623,9 @@ async function initializeChat(reviewId) {
         const previousId = chatConversation?.id;
         await loadChatConversations();
         try {
-            await loadChatConversation(reviewId);
+            await loadChatConversation(reviewId, batch);
         } catch (error) {
-            if (error.status !== 404) throw error;
+            if (error.status !== 404 && !(batch && error.status === 400)) throw error;
             await loadAvailableChatConversation(previousId || localStorage.getItem('crystal-chat-conversation'));
             appendChatMessage('assistant', error.message, true);
             return;
@@ -662,7 +713,7 @@ chatRefresh.addEventListener('click', async () => {
     } finally { setChatBusy(false); }
 });
 chatDelete.addEventListener('click', async () => {
-    if (chatBusy || !chatConversation) return;
+    if (chatBusy || !chatConversation || chatConversation.external_review) return;
     const conversation = chatConversation;
     if (!confirm(chatText('deleteConfirm') + '\n\n' + (conversation.title || chatText('reset')))) return;
     setChatBusy(true, chatText('deleting'));
@@ -681,7 +732,10 @@ chatDelete.addEventListener('click', async () => {
         await loadAvailableChatConversation(null);
     } catch (error) {
         appendChatMessage('assistant', error.message, true);
-    } finally { setChatBusy(false); if (chatConversation) chatInput.focus(); }
+    } finally {
+        setChatBusy(false);
+        if (chatConversation) (chatConversation.external_review ? chatConversations : chatInput).focus({preventScroll: true});
+    }
 });
 chatPanel.addEventListener('keydown', event => {
     if (event.key === 'Escape') setChatOpen(false);

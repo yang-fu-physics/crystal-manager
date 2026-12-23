@@ -516,7 +516,7 @@ def external_proposals():
     data = request.get_json()
     if not isinstance(data, dict):
         raise BadRequest('请提供样品或研究记录方案')
-    conversation_id = uuid.uuid4().hex
+    conversation_id = chat_history.REVIEW_ID
     if set(data) == {'operations'}:
         proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
         names = [card['sample_id'] for card in proposals]
@@ -535,14 +535,9 @@ def external_proposals():
         names = [family]
     else:
         raise BadRequest('请提交 operations 数组或单份 family_note')
-    # A separate conversation prevents the request from superseding pending operator cards.
-    title = 'External API · ' + ', '.join(names)
-    chat_history.append_turn(
-        {'id': conversation_id, 'revision': 0}, title,
-        {'reply': '外部 API 提交的方案，请逐项核对后确认。 / External API request. Review each change before saving.',
-         'proposals': proposals}, new_conversation=True)
+    batch_id = chat_history.append_review(', '.join(names), proposals)
     response = jsonify(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
-                       review_url=url_for('index', _anchor='review=' + conversation_id))
+                       batch_id=batch_id, review_url=url_for('index', _anchor=f'review={conversation_id}&batch={batch_id}'))
     response.cache_control.no_store = True
     return response, 202
 
@@ -564,7 +559,7 @@ def chat_conversation(conversation_id):
             raise BadRequest('请提供待删除会话的版本')
         chat_history.delete_conversation(conversation_id, data['revision'])
         return jsonify(deleted=True)
-    response = jsonify(chat_history.get_conversation(conversation_id))
+    response = jsonify(chat_history.get_conversation(conversation_id, batch=request.args.get('batch')))
     response.cache_control.no_store = True
     return response
 
@@ -593,6 +588,8 @@ def sample_chat():
             or len(data['message']) > 12000 or not isinstance(data.get('conversation_id'), str)
             or type(data.get('revision')) is not int):
         raise BadRequest('请提供会话、版本和有效的用户消息')
+    if data['conversation_id'] == chat_history.REVIEW_ID:
+        raise Conflict('外部审核会话仅供审核，请切换或新建普通会话')
     conversation = chat_history.get_conversation(data['conversation_id'])
     if conversation['revision'] != data['revision']:
         raise Conflict('会话已在其他页面更新，请重新加载后继续')
@@ -663,7 +660,9 @@ def cancel_sample_chat():
     if not isinstance(data, dict):
         raise BadRequest('缺少待取消方案')
     message = chat_history.get_action(data.get('token'))
-    chat_history.transition(message, 'pending', 'cancelled')
+    version = chat_history.transition(message, 'pending', 'cancelled')
+    if message['conversation_id'] == chat_history.REVIEW_ID:
+        return jsonify(conversation_version=version)
     return jsonify(chat_history.get_conversation(message['conversation_id']))
 
 

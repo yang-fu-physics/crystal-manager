@@ -61,12 +61,13 @@
   "state": "pending",
   "saved": false,
   "count": 2,
-  "conversation_id": "0123456789abcdef0123456789abcdef",
-  "review_url": "/#review=0123456789abcdef0123456789abcdef"
+  "conversation_id": "00000000000000000000000000000000",
+  "batch_id": "0123456789abcdef0123456789abcdef",
+  "review_url": "/#review=00000000000000000000000000000000&batch=0123456789abcdef0123456789abcdef"
 }
 ```
 - `Cache-Control: no-store`，绝不返回 `proposal.token` 或 `undo_token`。
-- 每次调用自动新建独立的 `External API · <目标列表>` 审核会话，不会覆盖其他待确认卡片。
+- 所有新提交共享一个置顶审核会话。每次提交的 `batch_id` 独立，不会覆盖其他待确认卡片。请使用返回的完整 `review_url`，仅凭 `conversation_id` 无法定位到该批次。
 - 卡片签名有效期 **30 分钟（1800 秒）**；确认后撤销有效期同样为 **30 分钟**。
 
 ---

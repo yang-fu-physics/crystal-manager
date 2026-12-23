@@ -149,6 +149,9 @@ has_pdf INTEGER DEFAULT 0,
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS chat_messages_conversation ON chat_messages(conversation_id);
+        CREATE INDEX IF NOT EXISTS chat_batch_headers ON chat_messages(conversation_id) WHERE role='user';
+        CREATE INDEX IF NOT EXISTS chat_pending_expiry ON chat_messages(conversation_id, proposal_expires)
+            WHERE state='pending';
 
         CREATE TABLE IF NOT EXISTS chat_images (
             id TEXT PRIMARY KEY,

@@ -53,10 +53,11 @@ test('deleted review links restore a usable chat and same-tab review links load 
     const el = id => w.document.getElementById('aiChat' + id);
     const missing = 'a'.repeat(32), previous = 'b'.repeat(32), review = 'c'.repeat(32);
     const conversations = [review, previous].map(id => ({id, updated_at: '2026-12-01T12:00', messages: []}));
-    w.history.replaceState(null, '', '/?lang=zh#review=' + missing);
+    w.history.replaceState(null, '', '/?lang=zh#review=' + previous + '&batch=' + missing);
     w.localStorage.setItem('crystal-chat-conversation', previous);
     let release;
     w.fetch = async url => {
+        if (url.includes('?batch=')) return {ok: false, status: 400, json: async () => ({error: '普通会话没有审核批次'})};
         if (url.endsWith('/' + missing)) return {ok: false, status: 404, json: async () => ({error: '会话不存在'})};
         if (url.endsWith('/' + review)) await new Promise(resolve => { release = resolve; });
         return {ok: true, json: async () => url.endsWith('/conversations') ? conversations :
@@ -68,7 +69,7 @@ test('deleted review links restore a usable chat and same-tab review links load 
     assert.equal(w.location.hash, '');
     assert.equal(w.location.search, '?lang=zh');
     assert.equal(el('Conversations').value, previous);
-    assert.match(el('Messages').textContent, /会话不存在/);
+    assert.match(el('Messages').textContent, /普通会话没有审核批次/);
     for (const id of ['Input', 'Send', 'Delete', 'Attach']) assert.equal(el(id).disabled, false, id);
 
     async function follow(id) {
@@ -80,6 +81,7 @@ test('deleted review links restore a usable chat and same-tab review links load 
     el('Input').value = 'draft';
     await follow(missing);
     assert.equal(el('Input').value, 'draft');
+    assert.match(el('Messages').textContent, /会话不存在/);
     el('Close').click();
     await follow(review);
     assert.equal(el('Panel').hidden, false);
@@ -98,6 +100,61 @@ test('deleted review links restore a usable chat and same-tab review links load 
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(el('Conversations').value, previous);
     assert.equal(w.location.hash, '');
+});
+
+test('external reviews open a specific batch, keep scroll on cancel and stay pinned', async t => {
+    const w = await openEditor(t);
+    const el = id => w.document.getElementById('aiChat' + id);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const inbox = '0'.repeat(32), older = 'b'.repeat(32), newest = 'a'.repeat(32);
+    const ordinary = {id: 'c'.repeat(32), updated_at: '2026-12-02T12:00', title: 'chat', messages: []};
+    const review = {id: inbox, external_review: true, pending_count: 2, updated_at: '2026-12-01T12:00', revision: 2};
+    const batch = id => [
+        {id, role: 'user', created_at: review.updated_at, content: 'Batch ' + id},
+        {id: id + '-card', role: 'assistant', state: 'pending', can_confirm: true,
+            proposal: {operation: 'create', sample_id: 'DEMO', diff: [], token: id}},
+    ];
+    w.history.replaceState(null, '', '/#review=' + inbox + '&batch=' + older);
+    w.fetch = async (url, options) => {
+        const replies = {
+            '/api/chat/conversations': [review, ordinary],
+            ['/api/chat/conversations/' + inbox + '?batch=' + older]: {...review, newer: newest, messages: batch(older)},
+            ['/api/chat/conversations/' + inbox]: {...review, older, messages: [...batch(older), ...batch(newest)]},
+            ['/api/chat/conversations/' + ordinary.id]: ordinary,
+        };
+        if (url === '/api/chat/cancel') {
+            assert.equal(JSON.parse(options.body).token, older);
+            Object.assign(review, {pending_count: 1, revision: 3});
+            replies[url] = {conversation_version: review};
+        }
+        return {ok: true, json: async () => replies[url]};
+    };
+    w.eval("const currentLang = 'zh', journal = {}, isNewSample = false, currentSampleId = null;\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await flush();
+    const list = el('Conversations');
+    assert.equal(w.location.hash, '');
+    assert.equal(list.value, inbox);
+    assert.match(list.options[0].textContent, /待确认 2/);
+    assert.equal(el('Delete').disabled, true);
+    assert.equal(el('Input').disabled, true);
+    assert.equal(el('Messages').firstElementChild.dataset.batchId, older);
+    el('Messages').scrollTop = 77;
+    w.document.querySelector('.ai-review-batch .ai-chat-proposal-actions button:nth-child(2)').click();
+    await flush();
+    assert.match(list.options[0].textContent, /待确认 1/);
+    assert.equal(el('Messages').scrollTop, 77);
+    w.document.querySelector('.ai-review-pages button').click();
+    await flush();
+    assert.equal(el('Messages').firstElementChild.dataset.batchId, newest);
+    list.value = ordinary.id;
+    list.dispatchEvent(new w.Event('change'));
+    await flush();
+    assert.equal(list.options[0].value, inbox);
+    assert.equal(list.value, ordinary.id);
+    assert.equal(el('Delete').disabled, false);
+    assert.equal(el('Input').disabled, false);
+    assert.equal(w.document.querySelector('.ai-review-pages'), null);
 });
 
 test('out-of-order selection, attachment refresh and draft version', async t => {

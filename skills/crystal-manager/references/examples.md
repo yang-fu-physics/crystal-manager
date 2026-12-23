@@ -136,8 +136,9 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
   "state": "pending",
   "saved": false,
   "count": 3,
-  "conversation_id": "0123456789abcdef0123456789abcdef",
-  "review_url": "/#review=0123456789abcdef0123456789abcdef"
+  "conversation_id": "00000000000000000000000000000000",
+  "batch_id": "0123456789abcdef0123456789abcdef",
+  "review_url": "/#review=00000000000000000000000000000000&batch=0123456789abcdef0123456789abcdef"
 }
 ```
 向用户交付完整链接：`${CRYSTAL_MANAGER_URL}${review_url}`（**严禁附带令牌**），提醒 30 分钟内登录网页确认。
@@ -264,7 +265,7 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
    - 拉取 `GET /api/samples?family=unclassified`（或全量 `/api/samples`）。
    - 向用户呈现「建议体系名 + 掺杂状态 + 对应样品编号」分组表，先统一化学式写法（例如统一用 `SrTiO3` 或 `SrTiO₃`，不要混用），明确区分 `[]`（确认未掺杂）、元素数组与 `null`（不确定的保持未知，绝不把助熔剂或输运剂当掺杂）。
    - **等待用户批准后再提交提案。**
-2. **分批提交样品归类（防 30 分钟过期与会话泛滥）**：
+2. **分批提交样品归类（防 30 分钟过期与待审核卡片积压）**：
    - 按每批最多 **10 个**拆包，每次只推送 **1–2 批**；
    - 回复每批包含的编号与完整审核链接 `${CRYSTAL_MANAGER_URL}${review_url}`，明确说明尚未写入且 30 分钟内有效；
    - 待用户确认后再发下一批。

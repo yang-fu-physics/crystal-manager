@@ -286,7 +286,7 @@
                 });
 
                 if (resp.ok) {
-                    const review = /^#review=[a-f0-9]{32}$/.test(location.hash) ? location.hash : '';
+                    const review = /^#review=[a-f0-9]{32}(?:&batch=[a-f0-9]{32})?$/.test(location.hash) ? location.hash : '';
                     window.location.href = '/' + review;
                 } else {
                     const data = await resp.json();
