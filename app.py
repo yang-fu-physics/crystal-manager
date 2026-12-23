@@ -632,7 +632,7 @@ def save_chat_turn(conversation, content, result, images):
     try:
         for image in images:
             path = chat_history.image_path(image['id'])
-            path.parent.mkdir(parents=True, exist_ok=True)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             written.append(path)
             path.write_bytes(image['jpeg'])
         result['conversation'] = chat_history.append_turn(conversation, content, result, images)
@@ -1839,30 +1839,48 @@ def serve_upload(filename):
 # 启动
 # ============================================================
 
-if __name__ == '__main__':
+def start_server(*, production):
     models.init_db()
-    # 启动定时备份调度器
-    _backup_module.start_scheduler()
-
+    host = getattr(config, 'APP_HOST', '127.0.0.1')
     port = getattr(config, 'APP_PORT', 5000)
+    if production:
+        from ipaddress import ip_address
+        from waitress import create_server
+        proxy = getattr(config, 'TRUSTED_PROXY', None)
+        options = {}
+        if proxy is not None:
+            if not isinstance(proxy, str):
+                raise ValueError('TRUSTED_PROXY must be an IP address string or None')
+            options = dict(trusted_proxy=str(ip_address(proxy)), trusted_proxy_count=1,
+                           trusted_proxy_headers={'x-forwarded-for'})
+        threads = getattr(config, 'APP_THREADS', 16)
+        if type(threads) is not int or threads < 1:
+            raise ValueError('APP_THREADS must be a positive integer')
+        server = create_server(app, host=host, port=port, threads=threads,
+                               max_request_body_size=app.config['MAX_CONTENT_LENGTH'],
+                               clear_untrusted_proxy_headers=True, **options)
+    try:
+        _backup_module.start_scheduler()
+        if production:
+            server.run()
+        else:
+            app.run(debug=False, use_reloader=False, host=host, port=port)
+    finally:
+        try:
+            if production:
+                server.close()
+        finally:
+            _backup_module.stop_scheduler()
 
-    # Windows 默认 IPV6_V6ONLY=1，需要 patch 才能让 '::' 同时监听 IPv4
-    import socket as _socket
-    _orig_bind = _socket.socket.bind
 
-    def _dual_stack_bind(self, address):
-        if self.family == _socket.AF_INET6:
-            try:
-                self.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_V6ONLY, 0)
-            except (AttributeError, OSError):
-                pass
-        return _orig_bind(self, address)
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--production', action='store_true', help='Serve with Waitress')
+    start_server(production=parser.parse_args().production)
 
-    _socket.socket.bind = _dual_stack_bind
 
-    print("=" * 50)
-    print("晶体材料样品管理系统")
-    print(f"IPv4 访问: http://127.0.0.1:{port}")
-    print(f"IPv6 访问: http://[::1]:{port}")
-    print("=" * 50)
-    app.run(debug=False, use_reloader=False, host='::', port=port)
+if __name__ == '__main__':
+    import signal
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    main()

@@ -256,7 +256,8 @@ def get_sample_subfolder(sample_id: str, subtype: str) -> str:
             or re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[1-9]", sample_id)):
         safe_id = '~' + hashlib.sha256(sample_id.encode()).hexdigest()
     folder = os.path.join(config.UPLOAD_FOLDER, safe_id, subtype)
-    os.makedirs(folder, exist_ok=True)
+    os.makedirs(os.path.dirname(folder), mode=0o700, exist_ok=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
     return folder
 
 

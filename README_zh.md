@@ -92,6 +92,9 @@ cp config.py.example config.py
 LOGIN_PASSWORD = ""                            # 登录密码
 SECRET_KEY = ""                                # 独立随机签名密钥
 APP_PORT = 5000                                 # 服务端口
+APP_HOST = "127.0.0.1"
+APP_THREADS = 16
+TRUSTED_PROXY = None                            # 仅信任明确配置的反代
 TIMEZONE_OFFSET_HOURS = 8                       # 系统时区偏移量 (如北京时间为 8)
 OPENAI_API_KEY = "sk-your-api-key"              # EDX 识别与手动翻译用 API Key
 OPENAI_BASE_URL = "https://api.openai.com/v1/"  # 代理地址
@@ -109,6 +112,8 @@ AI_CHAT_MODEL = "gpt-4o"                        # 支持工具调用的聊天模
 ```bash
 python app.py
 ```
+
+升级后默认仅监听本机。生产环境在 HTTPS 反代后使用 `python app.py --production`。局域网直连升级前请阅读[部署与备份说明](docs/deployment.md)。
 
 访问 http://127.0.0.1:5000 ，输入密码登录。debug 模式和自动重载默认关闭。
 

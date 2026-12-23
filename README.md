@@ -92,6 +92,9 @@ Before starting or upgrading, set a private login password and generate SECRET_K
 LOGIN_PASSWORD = ""                            # Login password
 SECRET_KEY = ""                                # Independent random signing key
 APP_PORT = 5000                                 # Server port
+APP_HOST = "127.0.0.1"
+APP_THREADS = 16
+TRUSTED_PROXY = None                            # Only trust a known reverse proxy
 TIMEZONE_OFFSET_HOURS = 8                       # Timezone offset (e.g. 8 for CST)
 OPENAI_API_KEY = "sk-your-api-key"              # API Key for EDX recognition and manual translation
 OPENAI_BASE_URL = "https://api.openai.com/v1/"  # Reverse proxy / base URL
@@ -109,6 +112,8 @@ Existing deployments: add all three `AI_CHAT_*` settings to `config.py` and rest
 ```bash
 python app.py
 ```
+
+The default bind address is now loopback. For production use `python app.py --production` behind HTTPS. Review [deployment and backups](docs/deployment.md) before upgrading a LAN installation.
 
 Visit http://127.0.0.1:5000 and log in with your password. Debug mode and automatic reloading are disabled by default.
 

@@ -2013,6 +2013,7 @@ async function uploadFiles(files, type) {
         });
 
         if (!resp.ok) {
+            if (resp.status === 413) throw new Error(currentLang === 'zh' ? '上传内容超过服务器大小限制' : 'Upload exceeds server limit');
             const err = await resp.json();
             throw new Error(err.error || t('messages.uploadFailed'));
         }
