@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 """晶体材料样品管理系统 - Flask 主应用"""
 
-import os
 import sys
+
+if sys.version_info < (3, 11):
+    raise SystemExit("Crystal Manager requires Python 3.11 or newer. Upgrade Python and run python -m pip install -r requirements.txt.")
+
+import os
 import uuid
 import base64
 import httpx
