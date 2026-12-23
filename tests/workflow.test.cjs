@@ -706,7 +706,8 @@ test('legacy rows, empty journal export and conflicts in history and edit mode',
     const past = {...note, id: 1, content: 'first'};
     w.fetch = async (url, options = {}) => {
         if (url.endsWith('id=2') || options.method === 'PUT') {
-            return {status: 409, json: async () => ({error: '研究记录已变化，请重新加载'})};
+            return {status: 409, headers: new w.Headers({'Content-Type': 'Application/JSON; charset=UTF-8'}),
+                json: async () => ({error: '研究记录已变化，请重新加载'})};
         }
         return {ok: true, json: async () =>
             url.startsWith('/api/samples') ? [{id: 'old', family: 'A', created_at: null, is_successful: null},

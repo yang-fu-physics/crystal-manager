@@ -84,9 +84,11 @@ def _copy_database(source, destination, compact=False):
         with closing(sqlite3.connect(destination)) as dst:
             with dst:
                 src.backup(dst, pages=256, sleep=0.05)
-            # Reclaim free pages in staged snapshots of older databases, never rebuild the live database.
-            if compact and dst.execute('PRAGMA freelist_count').fetchone()[0] >= 256:
-                dst.execute('VACUUM')
+            needs_vacuum = compact and dst.execute('PRAGMA freelist_count').fetchone()[0] >= 256
+    # Release the live database before rebuilding the staged snapshot.
+    if needs_vacuum:
+        with closing(sqlite3.connect(destination)) as snapshot:
+            snapshot.execute('VACUUM')
 
 
 def _sha256(path):

@@ -439,3 +439,18 @@ def test_independent_journal_image_survives_incremental_restore(backup_store, cl
     monkeypatch.setattr(test_config, 'DATABASE_PATH', str(destination))
     assert client.get('/api/family-note?name=A').json['content'] == CONTENT
     assert client.get(PATH).data == expected
+
+
+def test_snapshot_reclaims_deleted_image_space_without_compacting_source(backup_store):
+    source, snapshot = backup_store / 'legacy.sqlite', backup_store / 'copy.sqlite'
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute('PRAGMA auto_vacuum=NONE')
+        db.execute('CREATE TABLE pictures(data BLOB)')
+        db.execute('INSERT INTO pictures VALUES(zeroblob(2097152))')
+        db.execute('DELETE FROM pictures')
+        db.execute("INSERT INTO pictures VALUES(x'12')")
+    original_size = source.stat().st_size
+    backup._copy_database(source, snapshot, compact=True)
+    assert source.stat().st_size == original_size
+    assert snapshot.stat().st_size < original_size
+    assert rows(snapshot, 'pictures') == [(bytes([18]),)]

@@ -138,7 +138,7 @@ const journal = (() => {
         const res = await fetch(url, options);
         if (res.status === 204) return true;
         if (res.status === 413) throw new Error(j('imageLimit'));
-        if (!res.ok && res.headers && !res.headers.get('Content-Type')?.includes('json')) {
+        if (!res.ok && res.headers && !res.headers.get('Content-Type')?.toLowerCase().includes('json')) {
             throw new Error(j('failed') + ' (HTTP ' + res.status + ')');
         }
         const data = await res.json();
