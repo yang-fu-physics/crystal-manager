@@ -49,7 +49,7 @@ python -m pip install -r requirements.txt
 cp config.py.example config.py
 ```
 
-设置高强度专用 `LOGIN_PASSWORD`，并用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 一次性生成并持久保存 `SECRET_KEY`。启动时拒绝空值或示例值密码，以及少于 32 字符或与 `LOGIN_PASSWORD`、API 令牌、外部客户端密钥复用的 `SECRET_KEY`。完整配置项（AI 接口、外部 Bearer 令牌、`SESSION_COOKIE_SECURE`、`TRUSTED_PROXY`、备份参数等）见 [`config.py.example`](config.py.example)。
+设置高强度专用 `LOGIN_PASSWORD`，并用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 一次性生成并持久保存 `SECRET_KEY`。启动时拒绝空值或示例值密码，以及少于 32 字符或与 `LOGIN_PASSWORD`、API 令牌、外部客户端密钥复用的 `SECRET_KEY`。轮换 `SECRET_KEY` 会使现有登录、待确认方案和撤销凭据失效。完整配置项（AI 接口、外部 Bearer 令牌、`SESSION_COOKIE_SECURE`、`TRUSTED_PROXY`、备份参数等）见 [`config.py.example`](config.py.example)。
 
 ```python
 LOGIN_PASSWORD = ""       # 专用登录密码
@@ -75,7 +75,7 @@ python app.py --production
 
 | 文档 | 内容说明 |
 |------|----------|
-| [功能细则与 API 参考](docs/reference.md) | 多级分类与母体管理、自动烧制状态、多语言导出规则、体系研究记录细则、称量公式与完整 HTTP API 表 |
+| [功能细则与 API 参考](docs/reference.md) | 多级分类与母体管理、自动烧制状态、附件与 EDX 识别、多语言导出规则、体系研究记录细则、称量公式与主要 HTTP API 参考 |
 | [AI 助手与外部 API](docs/ai-assistant.md) | 网页内置助手（`ai_skills/sample-management.md`）、确认/撤销机制、外部只读/读写令牌与置顶审核收件箱 |
 | [外部 Agent Skill](skills/crystal-manager/SKILL.md) | 面向 Codex、Claude Code、Antigravity 的独立 Skill、接口限制、脱敏示例与零依赖 Python CLI |
 | [生产部署与升级](docs/deployment.md) | Waitress 生产模式、HTTPS 反代与 `TRUSTED_PROXY`、文件权限、锁文件与依赖升级检查 |

@@ -12,7 +12,7 @@
 
 工具先展示完整基线、增量顺序和覆盖目标，输入 `y` 后才执行。在临时目录重建文件并检查恢复链、文件及数据库，通过后替换目标数据，清除目标时间点之后残留的附件。缺失增量或备份损坏时会报错。
 
-**恢复前必须停止应用，恢复完成后重新启动。** 聊天操作的确认 / 撤销期限仍按原生成时间计算，恢复不会续期。
+**恢复前必须停止应用，恢复完成后重新启动。** 聊天操作的确认 / 撤销期限仍按原生成时间计算，恢复不会续期；且这些操作凭据与登录会话均由 `SECRET_KEY` 签名，轮换或跨机恢复时重新生成 `SECRET_KEY` 会使未过期的登录、待确认方案和撤销凭据失效（如需保留，请安全迁移原 `SECRET_KEY`）。
 
 ## 配置
 
@@ -76,7 +76,7 @@ A restore selects the latest full backup at or before the requested backup times
 
 The CLI previews the full baseline, ordered incrementals, and destination paths before requiring `y`. Files are rebuilt in a temporary directory and the chain, files, and database are checked before replacing the destination data. Attachments left over from a later state are removed. Missing incrementals or damaged backups cause an error.
 
-**Stop the application before restoring and restart it afterward.** Restoring chat actions preserves their original confirmation/undo expiration times.
+**Stop the application before restoring and restart it afterward.** Restoring chat actions preserves their original confirmation/undo expiration times. Because sessions, pending confirmations, and undo links are signed with `SECRET_KEY`, rotating or regenerating `SECRET_KEY` during a cross-machine restore invalidates unexpired tokens (migrate the original `SECRET_KEY` securely if you need to preserve them).
 
 ### Configuration
 

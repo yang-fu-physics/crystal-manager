@@ -10,7 +10,7 @@
   - 掺杂留空表示未分类（`null`），点亮「未掺杂」表示明确未掺杂（`[]`）。
   - 复制样品继承 `family`、`parent_compound`、`dopants`、`growth_method`、中英文生长流程与元素比例/参考元素，清空 `tags`、`actual_product`、结果、备注与烧制时间。
 - **侧栏按需筛选**：体系内存在至少一个非空母体时，侧栏显示母体筛选（「未指定」匹配空母体）；当体系无已记录掺杂元素时，可展开「按掺杂状态筛选」查看未掺杂与未分类样品。筛选期间暂停手动拖拽排序。
-- **体系与母体管理**：在「材料体系管理」中可重命名或合并整个体系（同步迁移研究记录与版本历史），也可点击具体体系的「管理母体」重命名或合并该体系内的母体化合物（不影响其他体系；事务内核对受影响样品编号集合，并发变更时提示重新确认）。
+- **体系与母体管理**：在「材料体系管理」中可重命名或合并整个体系（校验受影响样品数量和当前研究记录版本，并同步迁移研究记录与版本历史），也可点击具体体系的「管理母体」重命名或合并该体系内的母体化合物（不影响其他体系；事务内核对源和目标的样品编号集合，并发变更时提示重新确认）。
 
 ## 2. 自动烧制状态
 
@@ -18,13 +18,14 @@
 - 手动标记的「成功」「失败」或「生长完成」（含 Microsoft To Do 提前勾选完成）不会被时钟自动覆盖；点击「待定」可重新恢复自动跟踪。
 - 状态在后端读取时计算（不改写只读数据库行），网页端每 15 秒按服务端时钟偏移检查一次。
 
-## 3. 双语翻译与按语言导出
+## 3. 附件、EDX 识别、双语翻译与按语言导出
 
-- **手动翻译**：中英文结果（`results` / `results_en`）与中英文生长流程（`growth_process` / `growth_process_en`）分别保存。界面提供 `en to cn` / `cn to en` 按钮调用 `POST /api/results/translate`（复用 EDX 识别的 OpenAI 兼容配置），仅更新当前表单草稿，需手动点击保存才会入库。
+- **附件与 EDX 识别**：实物照片、XRD、EDX、实验数据及其他附件均保留原始文件名；图片卡片提供原件下载入口，PDF 与其他非图片附件统一安全下载后在本地打开。EDX 视觉识别针对 INCA 风格能谱表格截图，支持 EDX 卡片手动上下排序，重新识别失败时保留数据库与界面上既有的识别结果。
+- **双语迁移与手动翻译**：中英文结果（`results` / `results_en`）与中英文生长流程（`growth_process` / `growth_process_en`）分别保存。旧库迁移时保留原有中文生长流程，新增英文字段初始为空且不会批量翻译。界面提供 `en to cn` / `cn to en` 按钮调用 `POST /api/results/translate`（复用 EDX 识别的 OpenAI 兼容配置），仅更新当前表单草稿，需手动点击保存才会入库。
 - **按语言导出（Word / CSV / PPTX）**：
-  - **Word (`.docx`)**：单样品报告按 `lang` 选取对应语言的已保存字段，不跨语言回退；文件名按样品编号、目标产物和状态生成；实物照片隐藏文件名，XRD 图片上方显示文件名；母体留空时不显示该项。
+  - **Word (`.docx`)**：单样品报告按 `lang` 选取对应语言的已保存字段，不跨语言回退；生长方法与实际产物在中英文导出中均保留保存原文；文件名按样品编号、目标产物和状态生成；实物照片隐藏文件名，XRD 图片上方显示文件名；母体留空时不显示该项。
   - **批量 CSV / PPTX**：总导出打开按默认日期排序的选样窗口，默认全选当前体系、母体和掺杂筛选结果并在切换筛选时累积保留勾选（同一样品仅导出一次）。实际输出严格按该默认日期排序的倒序排列，不继承手动拖拽排序或 `sample_ids` 的传入顺序；未保存草稿不会导出。网页批量下载命名为 `samples_export_<lang>_<日期>.csv`/`.pptx`，服务端直接响应使用带时间戳的 `samples_export_*.csv`/`.pptx`。
-  - **字段顺序与安全**：CSV 保留原有前七列顺序，在实际产物之后依次追加 `材料体系`、`掺杂元素`、`自定义标签`、`母体化合物`，并对潜在表格公式注入字符进行安全转义。PPTX 首页为样品总览表，后续每个选中样品一页，标题按状态着色并展示结果、生长流程（首行为元素比例）、生长方法和实际产物，母体仅在非空时显示。`GET` 路由保持导出全部样品以向后兼容，`POST` 路由接收 JSON `sample_ids`。
+  - **字段顺序与安全**：CSV 保留原有前七列顺序，在实际产物之后依次追加 `材料体系`、`掺杂元素`、`自定义标签`、`母体化合物`，并对潜在表格公式注入字符进行安全转义；生长方法与实际产物在中英文导出中均保留原文。PPTX 首页为样品总览表，后续每个选中样品一页，标题按状态着色并展示结果、生长流程（首行为元素比例）、生长方法和实际产物，母体仅在非空时显示。`GET` 路由保持导出全部样品以向后兼容，`POST` 路由接收 JSON `sample_ids`。
 
 ## 4. 体系研究记录
 
@@ -40,9 +41,9 @@
 
 $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 
-## 6. HTTP API 接口参考
+## 6. 主要 HTTP API 接口参考
 
-网页写接口需携带已登录会话与自定义请求头 `X-Crystal-Request: 1`（提供 `Sec-Fetch-Site` 时要求为 `same-origin`）。完整聊天会话、置顶审核收件箱及外部提案 Schema 见 [docs/ai-assistant.md](ai-assistant.md) 与 [skills/crystal-manager/references/api-and-limits.md](../skills/crystal-manager/references/api-and-limits.md)。
+下表列出样品、分类、研究记录、外部提案及导出相关的核心接口（登录/登出、Microsoft To Do、单附件删除与元素表等辅助接口请参见 `app.py`，完整聊天会话与置顶审核收件箱路由见 [docs/ai-assistant.md](ai-assistant.md) 与 [skills/crystal-manager/references/api-and-limits.md](../skills/crystal-manager/references/api-and-limits.md)）。网页写接口需携带已登录会话与自定义请求头 `X-Crystal-Request: 1`（提供 `Sec-Fetch-Site` 时要求为 `same-origin`）。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -83,20 +84,21 @@ $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 - **Hierarchy & tags**: Each sample supports one material family (`family`), one optional parent compound (`parent_compound`), tri-state `dopants` (`null` = unknown, `[]` = explicitly undoped, non-empty list = recorded elements), and free-text `tags`. For example, `PrB₄` and `TmB₄` can share an `RB₄` family and journal.
 - **Entry & duplication**: Click **Use target** to explicitly copy the current target product into `parent_compound`. Switching families while a parent is filled warns you to verify it without clearing the draft. Copying a sample inherits `family`, `parent_compound`, `dopants`, `growth_method`, both language growth-process fields, and element ratios/reference element while clearing `tags`, `actual_product`, results, notes, and sintering times.
 - **On-demand sidebar filters**: Once a family has at least one recorded parent compound, the sidebar displays a parent filter (including **Unspecified** for empty values). When no dopant elements are recorded in that family, expand the doping status filter to view undoped and unclassified samples. Drag sorting is disabled while filtering.
-- **Family & parent management**: Rename or merge entire families (migrating journals, versions, and images together) or click **Manage parents** inside a family to rename/merge parents within that family only. Membership sets are checked inside a transaction; concurrent changes require reconfirmation.
+- **Family & parent management**: Rename or merge entire families (validating affected sample counts and current journal versions, and migrating journals, versions, and images together), or click **Manage parents** inside a family to rename/merge parents within that family only (validating exact source and target sample ID membership sets inside a transaction; concurrent changes require reconfirmation).
 
 ### 2. Automatic Sintering Status
 
 - When both `sintering_start` and `sintering_duration` are set, `Pending` and `Growing` samples follow the configured local clock (`TIMEZONE_OFFSET_HOURS`), moving from `Pending` → `Growing` at start and → `Completed` at end (completion does not imply experimental success).
 - Manual `Success`, `Fail`, and `Completed` states (including Microsoft To Do early completion) always take precedence. Select `Pending` to resume automatic tracking. Status is calculated on read (zero writes on `GET`) and refreshed every 15 seconds in the browser.
 
-### 3. Bilingual Translation & Language-Specific Exports
+### 3. Attachments, EDX Vision, Bilingual Translation & Language-Specific Exports
 
-- **Manual translation**: Chinese and English results (`results` / `results_en`) and growth processes (`growth_process` / `growth_process_en`) are stored separately. The UI offers `en to cn` / `cn to en` buttons backed by `POST /api/results/translate` (reusing the EDX OpenAI-compatible config). Translation updates only the form draft and never auto-saves.
+- **Attachments & EDX recognition**: Photos, XRD, EDX, data, and other attachments preserve original filenames; image cards include direct original download buttons, while PDFs and other non-image attachments download safely for viewing in a local application. EDX vision recognition targets INCA-style elemental table screenshots, supports manual EDX card reordering, and preserves existing recognized data if a retry fails.
+- **Bilingual migration & manual translation**: Chinese and English results (`results` / `results_en`) and growth processes (`growth_process` / `growth_process_en`) are stored separately. Legacy Chinese growth text is preserved during database migration; the new English field starts empty and is not batch-translated. The UI offers `en to cn` / `cn to en` buttons backed by `POST /api/results/translate` (reusing the EDX OpenAI-compatible config). Translation updates only the form draft and never auto-saves.
 - **Word / CSV / PPTX exports**:
-  - **Word (`.docx`)**: Selects saved fields matching `lang` with no cross-language fallback; filenames are generated from Sample ID, target product, and status. Physical photos omit filenames while XRD images display filenames above each image. `Parent Compound` is shown only when filled.
+  - **Word (`.docx`)**: Selects saved fields matching `lang` with no cross-language fallback; `Growth Method` and `Actual Product` keep their saved original text in both languages; filenames are generated from Sample ID, target product, and status. Physical photos omit filenames while XRD images display filenames above each image. `Parent Compound` is shown only when filled.
   - **Batch CSV / PPTX**: Opens a sample-selection dialog using the default date-sorted sample list, pre-selecting samples matching the active family, parent, and dopant filters while retaining selections across filter changes. Generated CSV/PPTX files output in exact reverse of that default date-sorted order (not inheriting manual drag order or `sample_ids` input order); unsaved drafts are excluded. Browser batch downloads use `samples_export_<lang>_<YYYY-MM-DD>.(csv|pptx)`, while direct server responses use timestamped `samples_export_*.(csv|pptx)`.
-  - **Columns & formula safety**: CSV keeps the first seven columns in order, appends `Family`, `Dopants`, `Tags`, and `Parent Compound` after Actual Product, and neutralizes spreadsheet formula injection. PPTX begins with an overview table followed by one color-coded slide per selected sample showing results, growth process (with element ratios on line 1), growth method, and actual product (`Parent Compound` shown only when filled). `GET` routes export all samples for backward compatibility; `POST` routes take a JSON `sample_ids` array.
+  - **Columns & formula safety**: CSV keeps the first seven columns in order, appends `Family`, `Dopants`, `Tags`, and `Parent Compound` after Actual Product, preserves saved `Growth Method` and `Actual Product` text in both languages, and neutralizes spreadsheet formula injection. PPTX begins with an overview table followed by one color-coded slide per selected sample showing results, growth process (with element ratios on line 1), growth method, and actual product (`Parent Compound` shown only when filled). `GET` routes export all samples for backward compatibility; `POST` routes take a JSON `sample_ids` array.
 
 ### 4. Family Research Journals
 
@@ -112,9 +114,9 @@ Given reference element A's mass $m_A$, molar ratio $r_A$, and molar mass $M_A$,
 
 $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 
-### 6. HTTP API Reference
+### 6. Key HTTP API Reference
 
-Browser write endpoints require a signed-in session plus `X-Crystal-Request: 1` (and validate `Sec-Fetch-Site: same-origin` when present). See [docs/ai-assistant.md](ai-assistant.md) and [skills/crystal-manager/references/api-and-limits.md](../skills/crystal-manager/references/api-and-limits.md) for full chat, pinned review inbox, and external API schemas.
+The table below covers core sample, classification, research journal, external proposal, and export endpoints (auxiliary routes such as login/logout, Microsoft To Do, individual attachment deletion, and element molar masses live in `app.py`; see [docs/ai-assistant.md](ai-assistant.md) and [skills/crystal-manager/references/api-and-limits.md](../skills/crystal-manager/references/api-and-limits.md) for full chat, pinned review inbox, and external API schemas). Browser write endpoints require a signed-in session plus `X-Crystal-Request: 1` (and validate `Sec-Fetch-Site: same-origin` when present).
 
 | Method | Path | Description |
 |--------|------|-------------|

@@ -49,7 +49,7 @@ Copy the template to `config.py` (never commit `config.py`):
 cp config.py.example config.py
 ```
 
-Set a strong private `LOGIN_PASSWORD` and generate a persistent `SECRET_KEY` (`python -c "import secrets; print(secrets.token_urlsafe(32))"`). Startup rejects blank/example passwords and signing keys shorter than 32 characters or reused with `LOGIN_PASSWORD`, API tokens, or external client secrets. See [`config.py.example`](config.py.example) for all options (AI models, external Bearer tokens, `SESSION_COOKIE_SECURE`, `TRUSTED_PROXY`, and backups).
+Set a strong private `LOGIN_PASSWORD` and generate a persistent `SECRET_KEY` (`python -c "import secrets; print(secrets.token_urlsafe(32))"`). Startup rejects blank/example passwords and signing keys shorter than 32 characters or reused with `LOGIN_PASSWORD`, API tokens, or external client secrets. Rotating `SECRET_KEY` invalidates existing sessions, pending confirmations, and undo links. See [`config.py.example`](config.py.example) for all options (AI models, external Bearer tokens, `SESSION_COOKIE_SECURE`, `TRUSTED_PROXY`, and backups).
 
 ```python
 LOGIN_PASSWORD = ""       # Private login password
@@ -75,7 +75,7 @@ Visit `http://127.0.0.1:5000` and log in. Review [production deployment and back
 
 | Guide | Contents |
 |-------|----------|
-| [Feature Reference & HTTP API](docs/reference.md#english) | Classification & parent management, automatic sintering status, exports, family research journals, mass formula, and full HTTP API table |
+| [Feature Reference & HTTP API](docs/reference.md#english) | Classification & parent management, automatic sintering status, attachments/EDX, exports, family research journals, mass formula, and key HTTP APIs |
 | [AI Assistant & External API](docs/ai-assistant.md) | Built-in chat assistant (`ai_skills/sample-management.md`), confirmation/undo, external Bearer tokens, and pinned review inbox |
 | [External Agent Skill](skills/crystal-manager/SKILL.md) | Standalone skill, API limits, sanitized examples, and zero-dependency Python CLI for Codex / Claude Code / Antigravity |
 | [Production Deployment](docs/deployment.md#english) | Waitress `--production`, HTTPS reverse proxy, `TRUSTED_PROXY`, permissions, lockfiles, and dependency upgrade checks |
