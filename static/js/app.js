@@ -2,6 +2,15 @@
    晶体材料样品管理系统 - 前端主逻辑
    ============================================================ */
 
+function apiFetch(url, options = {}) {
+    if (options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) {
+        if (new URL(url, location.href).origin !== location.origin) throw new Error('Invalid origin');
+        const headers = options.headers instanceof Headers ? Object.fromEntries(options.headers) : options.headers;
+        options = {...options, mode: 'same-origin', headers: {...headers, 'X-Crystal-Request': '1'}};
+    }
+    return fetch(url, options);
+}
+
 // ---- State ----
 let currentSampleId = null;   // 当前选中的样品 ID
 let selectionRequest = 0;
@@ -89,7 +98,7 @@ const translations = {
             sortByDate: "按时间排序", sortManual: "手动排序", reorderSaved: "排序已保存", reorderFailed: "保存排序失败",
             editOrder: "✏️ 编辑顺序", doneOrder: "✅ 完成排序"
         },
-        msTodo: { connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
+        msTodo: { expired: "登录已过期，请重新登录", failed: "Microsoft To Do 操作失败", reset: "重置异常的 To Do 连接", connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
     },
     en: {
         classification: {
@@ -163,7 +172,7 @@ const translations = {
             sortByDate: "Sort by Date", sortManual: "Manual Sort", reorderSaved: "Sort order saved", reorderFailed: "Failed to save sort order",
             editOrder: "✏️ Edit Order", doneOrder: "✅ Done"
         },
-        msTodo: { connect: "Connect To Do", connected: "Connected", disconnect: "Disconnect To Do", notConfigured: "Please configure MS_CLIENT_ID in config.py", confirmDisconnect: "Disconnect Microsoft To Do?" }
+        msTodo: { expired: "Session expired. Please sign in again.", failed: "Microsoft To Do request failed", reset: "Reset invalid To Do connection", connect: "Connect To Do", connected: "Connected", disconnect: "Disconnect To Do", notConfigured: "Please configure MS_CLIENT_ID in config.py", confirmDisconnect: "Disconnect Microsoft To Do?" }
     }
 };
 
@@ -685,7 +694,7 @@ async function manageFamilies(retry) {
             const original = originalData;
             const version = sampleETag;
             try {
-                const response = await fetch('/api/families/rename', {
+                const response = await apiFetch('/api/families/rename', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json', ...(version ? {'If-Match': version} : {})},
                     body: JSON.stringify({source, target, merge, source_version, target_version,
@@ -743,7 +752,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ============================================================
 async function syncGrowingTasks() {
     try {
-        const resp = await fetch('/api/samples/sync_todo', { method: 'POST' });
+        const resp = await apiFetch('/api/samples/sync_todo', { method: 'POST' });
         if (resp.ok) {
             const data = await resp.json();
             if (data.success && data.completed_samples && data.completed_samples.length > 0) {
@@ -1046,7 +1055,7 @@ async function translateGrowthProcess() {
     translateGrowthBtn.setAttribute('aria-busy', 'true');
 
     try {
-        const resp = await fetch('/api/results/translate', {
+        const resp = await apiFetch('/api/results/translate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1096,7 +1105,7 @@ async function translateResults() {
     translateResultsBtn.setAttribute('aria-busy', 'true');
 
     try {
-        const resp = await fetch('/api/results/translate', {
+        const resp = await apiFetch('/api/results/translate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1580,13 +1589,13 @@ async function saveSample() {
     try {
         let resp;
         if (isNewSample) {
-            resp = await fetch('/api/samples', {
+            resp = await apiFetch('/api/samples', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(data)
             });
         } else {
-            resp = await fetch(`/api/samples/${encodeURIComponent(savingForSampleId)}`, {
+            resp = await apiFetch(`/api/samples/${encodeURIComponent(savingForSampleId)}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1675,7 +1684,7 @@ async function deleteSample() {
     const deletingSelection = ++selectionRequest;
 
     try {
-        const resp = await fetch(`/api/samples/${encodeURIComponent(currentSampleId)}`, {
+        const resp = await apiFetch(`/api/samples/${encodeURIComponent(currentSampleId)}`, {
             method: 'DELETE'
         });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
@@ -1860,7 +1869,7 @@ async function calculateMass() {
     }
 
     try {
-        const resp = await fetch('/api/calculate_mass', {
+        const resp = await apiFetch('/api/calculate_mass', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1998,7 +2007,7 @@ async function uploadFiles(files, type) {
     };
 
     try {
-        const resp = await fetch(urlMap[type], {
+        const resp = await apiFetch(urlMap[type], {
             method: 'POST',
             body: formData
         });
@@ -2236,7 +2245,7 @@ async function moveEdx(edxId, direction) {
         .filter(id => !isNaN(id));
 
     try {
-        const resp = await fetch('/api/edx/reorder', {
+        const resp = await apiFetch('/api/edx/reorder', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ordered_ids: orderedIds })
@@ -2360,7 +2369,7 @@ async function recognizeEdx(edxId, btn) {
     `;
 
     try {
-        const resp = await fetch(`/api/edx/${edxId}/recognize`, { method: 'POST' });
+        const resp = await apiFetch(`/api/edx/${edxId}/recognize`, { method: 'POST' });
 
         if (!resp.ok) {
             const err = await resp.json();
@@ -2430,7 +2439,7 @@ async function deleteAttachment(type, id) {
     };
 
     try {
-        const resp = await fetch(urlMap[type], { method: 'DELETE' });
+        const resp = await apiFetch(urlMap[type], { method: 'DELETE' });
         if (!resp.ok) throw new Error(t('messages.deleteFailed'));
 
         showToast(t('messages.deleteSuccess'), 'success');
@@ -2523,7 +2532,7 @@ async function logout() {
     if (!journal.canLeave()) return;
     if (!confirm(t('messages.confirmLogout'))) return;
     try {
-        await fetch('/api/logout', { method: 'POST' });
+        await apiFetch('/api/logout', { method: 'POST' });
     } catch (e) { /* ignore */ }
     window.location.href = '/login';
 }
@@ -2671,7 +2680,7 @@ async function downloadSelectedExport(format, sampleIds) {
     const endpoint = format === 'pptx'
         ? `/api/samples/export_pptx?lang=${currentLang}`
         : `/api/samples/export?lang=${currentLang}`;
-    const response = await fetch(endpoint, {
+    const response = await apiFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sample_ids: sampleIds })
@@ -2730,10 +2739,15 @@ window.exportSamplesPptx = exportSamplesPptx;
 // Microsoft To Do Integration
 // ============================================================
 
+async function getMsStatus() {
+    const resp = await fetch('/api/ms-status');
+    if (!resp.ok) throw new Error(t('msTodo.failed'), {cause: resp.status});
+    return resp.json();
+}
+
 async function checkMsStatus() {
     try {
-        const resp = await fetch('/api/ms-status');
-        const data = await resp.json();
+        const data = await getMsStatus();
         const btn = document.getElementById('msTodoBtn');
         const icon = document.getElementById('msTodoIcon');
         const label = document.getElementById('msTodoLabel');
@@ -2752,7 +2766,7 @@ async function checkMsStatus() {
         } else {
             btn.classList.remove('ms-connected', 'ms-not-configured');
             icon.textContent = '📋';
-            label.textContent = t('msTodo.connect');
+            label.textContent = t(data.needs_reset ? 'msTodo.reset' : 'msTodo.connect');
         }
     } catch (e) {
         console.error('检查 MS To Do 状态失败', e);
@@ -2761,27 +2775,27 @@ async function checkMsStatus() {
 
 async function handleMsTodo() {
     try {
-        const resp = await fetch('/api/ms-status');
-        const data = await resp.json();
+        const data = await getMsStatus();
 
         if (!data.configured) {
             showToast(t('msTodo.notConfigured'), 'warning');
             return;
         }
 
-        if (data.connected) {
-            // 已连接，提供断开选项
-            if (confirm(t('msTodo.confirmDisconnect'))) {
-                await fetch('/api/ms-disconnect', { method: 'POST' });
-                showToast(t('msTodo.disconnect'), 'info');
-                checkMsStatus();
-            }
-        } else {
-            // 未连接，开始授权
-            window.location.href = '/auth/microsoft';
+        const disconnect = data.connected || data.needs_reset;
+        if (disconnect && !confirm(t('msTodo.confirmDisconnect'))) return;
+        const result = await apiFetch(disconnect ? '/api/ms-disconnect' : '/auth/microsoft', {method: 'POST'});
+        if (!result.ok) throw new Error(t('msTodo.failed'), {cause: result.status});
+        if (disconnect) {
+            showToast(t('msTodo.disconnect'), 'info');
+            await checkMsStatus();
+            return;
         }
+        const url = new URL((await result.json()).auth_url);
+        if (url.protocol !== 'https:') throw new Error(t('msTodo.failed'));
+        window.location.href = url.href;
     } catch (e) {
-        showToast('Microsoft To Do 操作失败', 'error');
+        showToast(t(e.cause === 401 ? 'msTodo.expired' : 'msTodo.failed'), 'error');
     }
 }
 
@@ -2962,7 +2976,7 @@ async function saveReorder() {
     if (orderedIds.length === 0) return;
 
     try {
-        const resp = await fetch('/api/samples/reorder', {
+        const resp = await apiFetch('/api/samples/reorder', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ordered_ids: orderedIds })

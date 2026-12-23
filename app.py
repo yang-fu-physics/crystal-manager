@@ -12,7 +12,9 @@ from pathlib import Path
 from io import BytesIO, StringIO
 from datetime import datetime
 from contextlib import closing
-from secrets import compare_digest
+from secrets import compare_digest, token_urlsafe
+from threading import Lock
+from datetime import timedelta
 from flask import Flask, Response, g, request, jsonify, render_template, send_from_directory, send_file, session, redirect, url_for, stream_with_context
 from werkzeug.exceptions import BadRequest, Conflict, HTTPException
 from functools import wraps
@@ -79,6 +81,15 @@ def handle_exception(e):
 # 登录验证
 # ============================================================
 
+app.config.update(
+    SESSION_COOKIE_SECURE=getattr(config, 'SESSION_COOKIE_SECURE', False),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    SESSION_REFRESH_EACH_REQUEST=False,
+)
+
+
 @app.before_request
 def check_login():
     """所有请求前检查登录状态，白名单除外"""
@@ -108,7 +119,15 @@ def check_login():
         return
     if request.endpoint == 'external_proposals':
         return jsonify(error='请提供独立读写令牌'), 401, {'WWW-Authenticate': 'Bearer'}
-    allowed = ['login_page', 'do_login', 'static', 'auth_microsoft', 'auth_callback']
+    if 'expires_at' in session and session['expires_at'] <= time.time():
+        session.clear()
+    # Browser writes require a custom header. Never grant cross-origin CORS access.
+    if request.method not in ('GET', 'HEAD', 'OPTIONS') and (
+            request.endpoint == 'do_login' or session.get('logged_in')):
+        if (request.headers.get('X-Crystal-Request') != '1'
+                or request.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'):
+            return jsonify(error='请刷新页面后重试'), 403
+    allowed = ['login_page', 'do_login', 'static']
     if request.endpoint in allowed:
         return
     if not session.get('logged_in'):
@@ -124,15 +143,26 @@ def login_page():
 
 # 登录失败记录: {ip: {'count': int, 'locked_until': float}}
 _login_attempts = {}
+_login_lock = Lock()
 LOGIN_MAX_FAILURES = 3
 LOGIN_LOCK_SECONDS = 86400  # 24小时
 
 
 @app.route('/api/login', methods=['POST'])
 def do_login():
+    data = request.get_json()
+    password = data.get('password') if isinstance(data, dict) else None
+    with _login_lock:
+        return _check_password(password)
+
+
+def _check_password(password):
     ip = request.remote_addr or 'unknown'
     now = time.time()
 
+    for address, attempt in list(_login_attempts.items()):
+        if attempt['expires'] <= now:
+            del _login_attempts[address]
     # 检查是否被锁定
     record = _login_attempts.get(ip, {})
     locked_until = record.get('locked_until', 0)
@@ -140,21 +170,23 @@ def do_login():
         remaining = int((locked_until - now) / 3600) + 1
         return jsonify({'error': f'登录已锁定，请 {remaining} 小时后重试'}), 429
 
-    data = request.get_json()
-    password = data.get('password', '') if data else ''
-
-    if password == config.LOGIN_PASSWORD:
+    if locked_until:
+        record = {}
+    if isinstance(password, str) and compare_digest(password.encode(), config.LOGIN_PASSWORD.encode()):
         _login_attempts.pop(ip, None)  # 登录成功清除记录
+        session.clear()
+        session.permanent = True
         session['logged_in'] = True
+        session['expires_at'] = now + app.permanent_session_lifetime.total_seconds()
         return jsonify({'success': True})
 
     # 登录失败
     count = record.get('count', 0) + 1
     if count >= LOGIN_MAX_FAILURES:
-        _login_attempts[ip] = {'count': count, 'locked_until': now + LOGIN_LOCK_SECONDS}
+        _login_attempts[ip] = {'count': count, 'expires': now + LOGIN_LOCK_SECONDS, 'locked_until': now + LOGIN_LOCK_SECONDS}
         return jsonify({'error': f'密码错误 {LOGIN_MAX_FAILURES} 次，IP 已被锁定 24 小时'}), 429
 
-    _login_attempts[ip] = {'count': count, 'locked_until': 0}
+    _login_attempts[ip] = {'count': count, 'expires': now + LOGIN_LOCK_SECONDS, 'locked_until': 0}
     return jsonify({'error': f'密码错误，还剩 {LOGIN_MAX_FAILURES - count} 次机会'}), 403
 
 
@@ -168,46 +200,55 @@ def do_logout():
 # Microsoft To Do OAuth2 路由
 # ============================================================
 
-@app.route('/auth/microsoft')
+@app.post('/auth/microsoft')
 def auth_microsoft():
     """开始 Microsoft OAuth2 授权流程"""
     if not todo_integration.is_configured():
         return jsonify({'error': '请先在 config.py 中配置 MS_CLIENT_ID 和 MS_CLIENT_SECRET'}), 400
-    auth_url = todo_integration.get_auth_url()
-    return redirect(auth_url)
+    state = token_urlsafe(32)
+    try:
+        auth_url = todo_integration.get_auth_url(state=state)
+    except todo_integration.TODO_ERRORS as exc:
+        app.logger.warning('Microsoft login unavailable (%s)', type(exc).__name__)
+        return jsonify(error='授权服务暂不可用，请稍后重试'), 502
+    session['ms_auth'] = {'state': state, 'expires': time.time() + 600}
+    return jsonify(auth_url=auth_url)
 
 
 @app.route('/auth/callback')
 def auth_callback():
     """Microsoft OAuth2 回调"""
+    pending = session.pop('ms_auth', None)
     code = request.args.get('code')
-    error = request.args.get('error')
-
-    if error:
-        return f'<h3>授权失败</h3><p>{error}: {request.args.get("error_description", "")}</p><a href="/">返回</a>', 400
-
-    if not code:
-        return '<h3>授权失败</h3><p>未收到授权码</p><a href="/">返回</a>', 400
-
-    success, err_msg = todo_integration.acquire_token_by_code(code)
-    if success:
-        return redirect('/')
-    else:
-        return f'<h3>授权失败</h3><p>{err_msg}</p><a href="/">返回</a>', 400
+    if (not todo_integration.is_configured() or not pending
+            or pending['expires'] <= time.time()
+            or not compare_digest(pending['state'].encode(), request.args.get('state', '').encode())
+            or request.args.get('error') or not code):
+        return '授权无效或已过期，请重新发起授权', 400
+    try:
+        success, _ = todo_integration.acquire_token_by_code(code)
+    except todo_integration.TODO_ERRORS as exc:
+        app.logger.warning('Microsoft authorization failed (%s)', type(exc).__name__)
+        return '授权服务暂不可用，请稍后重试', 502
+    if not success:
+        return '授权失败，请检查账户后重试', 400
+    return redirect('/')
 
 
 @app.route('/api/ms-status', methods=['GET'])
 def ms_status():
     """返回 Microsoft To Do 连接状态"""
-    return jsonify({
-        'configured': todo_integration.is_configured(),
-        'connected': todo_integration.is_connected(),
-    })
+    try:
+        return jsonify(todo_integration.connection_status())
+    except todo_integration.TODO_ERRORS as exc:
+        app.logger.warning('Microsoft status unavailable (%s)', type(exc).__name__)
+        return jsonify(error='暂时无法获取 Microsoft To Do 连接状态'), 502
 
 
 @app.route('/api/ms-disconnect', methods=['POST'])
 def ms_disconnect():
     """断开 Microsoft To Do 连接"""
+    session.pop('ms_auth', None)
     todo_integration.disconnect()
     return jsonify({'success': True})
 

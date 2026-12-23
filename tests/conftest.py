@@ -91,6 +91,14 @@ def app(tmp_path, monkeypatch):
     import app as app_module
     import models
 
+    from flask.testing import FlaskClient
+
+    class BrowserClient(FlaskClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.environ_base['HTTP_X_CRYSTAL_REQUEST'] = '1'
+
+    monkeypatch.setattr(app_module.app, 'test_client_class', BrowserClient)
     models.init_db()
     monkeypatch.setattr(app_module.app, "secret_key", test_config.SECRET_KEY)
     app_module.app.config.update(TESTING=True)

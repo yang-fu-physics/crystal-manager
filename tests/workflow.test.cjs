@@ -22,6 +22,29 @@ async function openEditor(t) {
     return w;
 }
 
+test('To Do rejects expired sessions and non-HTTPS authorization destinations', async t => {
+    const w = await openEditor(t);
+    w.fetch = async () => ({ok: false, status: 401});
+    await w.handleMsTodo();
+    assert.match(w.document.querySelector('.toast').textContent, /登录已过期/);
+    w.fetch = async url => ({ok: true, json: async () => url === '/api/ms-status'
+        ? {configured: true, connected: false} : {auth_url: 'http://provider.test/login'}});
+    await w.handleMsTodo();
+    assert.match(w.document.querySelector('.toast:last-child').textContent, /To Do 操作失败/);
+});
+
+test('browser writes preserve request headers and stay on origin', async t => {
+    const w = await openEditor(t);
+    w.fetch = (url, options) => options;
+    const options = w.apiFetch('/api/samples', {method: 'PUT', headers: {'If-Match': 'v1'}});
+    assert.equal(options.headers['If-Match'], 'v1');
+    assert.equal(options.headers['X-Crystal-Request'], '1');
+    assert.equal(options.mode, 'same-origin');
+    const wrapped = w.apiFetch('/api/samples', {method: 'POST', headers: new w.Headers({'If-Match': 'v2'})});
+    assert.equal(wrapped.headers['if-match'], 'v2');
+    assert.throws(() => w.apiFetch('https://other.test/', {method: 'POST'}));
+});
+
 test('deleted review links restore a usable chat and same-tab review links load in order', async t => {
     const w = await openEditor(t);
     const el = id => w.document.getElementById('aiChat' + id);

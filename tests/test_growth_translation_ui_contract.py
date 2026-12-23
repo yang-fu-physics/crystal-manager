@@ -46,7 +46,7 @@ def test_growth_translation_uses_endpoint_and_only_updates_draft_target():
     body = _function_body("translateGrowthProcess")
     assert "const sourceField = showChinese ? growthProcessEnFieldInput : growthProcessZhFieldInput;" in body
     assert "const targetField = showChinese ? growthProcessZhFieldInput : growthProcessEnFieldInput;" in body
-    assert "fetch('/api/results/translate'" in body
+    assert "apiFetch('/api/results/translate'" in body
     assert "targetField.value = translation;" in body
     assert "growthProcessZhFieldInput.value = translation;" not in body
     assert "growthProcessEnFieldInput.value = translation;" not in body

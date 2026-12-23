@@ -21,7 +21,7 @@ def test_translate_results_ui_contract_is_bidirectional_and_unsaved():
 
     assert 'translateResultsBtn: "en to cn"' in source
     assert 'translateResultsBtn: "cn to en"' in source
-    assert "fetch('/api/results/translate'" in body
+    assert "apiFetch('/api/results/translate'" in body
     assert "method: 'POST'" in body
     assert "text: sourceText" in body
     assert "source_lang: sourceLang" in body

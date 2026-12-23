@@ -113,7 +113,7 @@ const journal = (() => {
         return currentLang === 'zh' ? message : j('failed');
     }
     async function request(url, options, conflict = 'historyConflict') {
-        const res = await fetch(url, options);
+        const res = await apiFetch(url, options);
         if (res.status === 204) return true;
         const data = await res.json();
         if (res.status === 409) {
