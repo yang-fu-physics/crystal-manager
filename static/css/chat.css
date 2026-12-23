@@ -94,7 +94,7 @@ body.ai-chat-resizing, body.ai-chat-resizing * { cursor: col-resize !important; 
 }
 @container sample-panel (min-width: 570px) and (max-width: 1000px) {
     .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-    .form-grid:not(.sample-choices) > :last-child, .sample-choices > :first-child { grid-column: 1/-1; }
+    .form-grid:not(.sample-choices, .classification-fields) > :last-child, .sample-choices > :first-child { grid-column: 1/-1; }
     .sample-choices { grid-template-columns: minmax(0,1fr) 82px; }
 }
 @media (max-width: 1350px) {

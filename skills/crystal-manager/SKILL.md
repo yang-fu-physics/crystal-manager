@@ -2,7 +2,7 @@
 name: crystal-manager
 description: >-
   Interact with Crystal Manager over its external Bearer API. Supports reading
-  and filtering samples by keyword, material family, tri-state dopants, and
+  and filtering samples by keyword, material family, parent compound, tri-state dopants, and
   tags; inspecting sample details; downloading original sample attachments
   (.dat, CSV, PDF, XRD/EDX/photos); listing families and reading Markdown
   family research journals; and submitting operator-confirmed write proposals
@@ -37,7 +37,7 @@ description: >-
 
 **安全与权限铁律**：
 - **禁止自动跟随 HTTP 重定向**，且默认强制 HTTPS，防止 `Authorization` 请求头因重定向或明文传输泄露。
-- **严禁操作（均返回 `403`）**：直接写/删样品、直接写/删体系研究记录、读取研究记录历史版本、体系重命名/合并（`POST /api/families/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX、上传附件（即使附带网页 Cookie 也一样 `403`）。
+- **严禁操作（均返回 `403`）**：直接写/删样品、直接写/删体系研究记录、读取研究记录历史版本、体系或母体重命名/合并（`POST /api/families/rename`、`POST /api/families/parents/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX、上传附件（即使附带网页 Cookie 也一样 `403`）。
 - 若服务端把 `READ_WRITE_API_TOKEN` 设成了与 `READ_ONLY_API_TOKEN` 相同的值，服务端强制维持只读权限，不会升级。
 - 遇到 `403` 或超出令牌权限的需求，**明确引导用户在网页端操作**，切勿绕过。
 
@@ -49,7 +49,7 @@ description: >-
 # 0. 检查服务地址有效性及只读/读写令牌状态（仅输出配置状态与来源类型，不打印地址、路径或密钥）
 python3 scripts/crystal_api.py check-token
 
-# 1. 检索与分类筛选（可任意组合 --query / --family / --dopant / --tag / --sort）
+# 1. 检索与分类筛选（可任意组合 --query / --family / --parent-compound / --dopant / --tag / --sort）
 python3 scripts/crystal_api.py samples --family unclassified
 python3 scripts/crystal_api.py samples --family FeSe --dopant Te
 python3 scripts/crystal_api.py samples --query "CVT" --dopant undoped
@@ -79,6 +79,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
 3. **202 ≠ 已写入 & 30 分钟过期**：成功返回 `HTTP 202`（`state: "pending"`, `saved: false`, `review_url: "/#review=..."`）。每次提交会在置顶的「外部 AI · 修改审核」中追加一批，保留完整 `review_url` 以定位该批次。新批次不覆盖旧卡片，但所有待确认卡 **30 分钟后过期**。
 4. **分类三态与上限**：
    - `family`：字符串 ≤ **120** 字符，`""` 清空，**`"unclassified"` 为保留值禁止写入**。
+   - `parent_compound` 为可选母体，独立于体系与掺杂。只接受字符串，去除首尾空白后最多 120 个字符。更新时省略保留原值，传 `""` 清空。禁止写入 `null` 或筛选保留值 `"unclassified"`，否则整批返回 `400`。按操作者明确意图填写，不从目标、化学式、固溶关系或配料推断母体和掺杂。不明确时保留原值并询问。
    - `dopants`：`null`（未知/未分类）、`[]`（明确未掺杂）、`["Te","S"]`（有效元素符号数组，服务端自动规范大小写/去重/排序）。
    - `tags`：全量替换的非空字符串数组，≤ **50** 条，每条 ≤ **60** 字符；不能传 `null`。
 5. **样品其他字段约束**：
@@ -99,7 +100,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
    - 修改样品前先 `GET /api/samples/<id>`，编辑 `tags` 或 `element_ratios` 时保留未提及的已有项。
    - **绝不**从称量配比、助熔剂（如 KCl/AlCl₃ flux）或输运剂（如 I₂）推断 `dopants`；拿不准保持 `null`。
    - **绝不**编造样品编号、`reference_mass`、`actual_product`（仅据实际表征/明确陈述）或测量标记。
-   - 复制样品新建时，继承 `family`/`dopants`/`target_product`/`growth_method`/`growth_process`/`element_ratios`，清空 `tags`/`actual_product`/`results`/`notes`/烧制时间及测量标记（除非明确要求保留）。
+   - 复制样品新建时，继承 `family`/`parent_compound`/`dopants`/`target_product`/`growth_method`/`growth_process`/`element_ratios`，清空 `tags`/`actual_product`/`results`/`notes`/烧制时间及测量标记（除非明确要求保留）。
 3. **提交后的强制回复格式**：
    - 收到 `202` 后，明确告知用户“**方案已提交待审核，尚未写入数据库**”；
    - 给出完整可点击审核链接 **`${CRYSTAL_MANAGER_URL}${review_url}`**（**严禁附带任何令牌**），提醒在 **30 分钟内**登录网页逐卡核对确认。
@@ -107,6 +108,6 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
    - 先只读扫描 `family=unclassified`，向用户提交「建议体系名 + 掺杂 + 样品分组表」统一命名；
    - 确认后每次只提交 **1–2 批（每批 ≤ 10 个）**，等用户确认完再推下一批，避免卡片积压过期；
    - 样品归类全部确认后，再逐个体系读取样品与 `GET /api/families/<name>`，提交研究记录提案。
-   - 合并或重命名体系（需同步迁移研究记录与历史版本）请引导用户在网页 **「材料体系管理」** 完成。
+   - 重命名或合并体系、母体仅限网页操作。请引导用户打开 **「材料体系管理」**。体系变更会同步迁移研究记录与历史版本。母体变更在对应体系的「管理母体」中完成，只影响该体系中的样品。
 
 > 更多 `curl` / Python / JSON 载荷示例与排错指南见 [references/examples.md](./references/examples.md)。

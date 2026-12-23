@@ -44,13 +44,17 @@ READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 | --- | --- |
 | `GET /api/families` | 所有体系，包括零样品的研究记录，每项含 `name`、`count` 和 `version` |
 | `GET /api/families/<体系名>` | 当前正文 `content` 与版本信息，未建记录的已知体系返回空正文，未知体系返回 404 |
-| `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法、备注、体系、掺杂和标签，省略 `q` 不限制关键词 |
+| `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法、备注、体系、母体化合物、掺杂和标签，省略 `q` 不限制关键词 |
 | `GET /api/samples/<编号>` | 样品详情和附件元数据，每条附件记录提供相对本站的 `download_url` |
 | `GET /api/samples/<编号>/attachments/<类别>/<附件 ID>` | 以原文件名下载样品附件。类别与详情里的分组一致，包括 `photos`、`edx_images`、`xrd_images`、`data_files` 和 `other_files` |
 
-样品列表和 AI 的 `search_samples` 可组合使用 `family`、`dopant`、`tag` 精确筛选。例如 `GET /api/samples?family=NiBiTe&dopant=Co` 同时匹配 Co 单掺和 Co + Fe 共掺。缺省或空字符串表示不限，`family=unclassified` 匹配尚无体系的记录，体系名保留此关键字。`dopant=unclassified`、`undoped`、`multi` 分别匹配掺杂未知、明确未掺杂、至少两种掺杂元素。
+样品列表和 AI 的 `search_samples` 可组合使用 `family`、`parent_compound`、`dopant`、`tag` 精确筛选。例如 `GET /api/samples?family=NiBiTe&dopant=Co` 同时匹配 Co 单掺和 Co + Fe 共掺。缺省或空字符串表示不限，`family=unclassified` 匹配尚无体系的记录，体系名保留此关键字。`dopant=unclassified`、`undoped`、`multi` 分别匹配掺杂未知、明确未掺杂、至少两种掺杂元素。
 
-AI 读取和确认卡支持 `family`、`dopants`、`tags`。体系名最多 120 个字符。每个样品最多 50 个标签，每个标签最多 60 个字符。元素须在摩尔质量表中，保存时规范大小写、去重并排序。掺杂未知为 `null`，明确未掺杂为 `[]`。不得依据助熔剂或配料差异自动判定掺杂。旧客户端省略这些字段时保留原值。每批最多 10 个样品，逐个确认后才写入。只读令牌不能改名或合并体系。
+母体支持独立检索，例如 `GET /api/samples?parent_compound=PrB4`。`parent_compound=unclassified` 只匹配未指定母体的记录。研究记录、历史、插图及 `selected_family` 均按完整体系共享。
+
+AI 读取、内置提案和外部 `POST /api/proposals` 支持 `family`、`parent_compound`、`dopants`、`tags`。体系和母体各限 120 个字符。母体去除首尾空白后存储，传 `""` 清空，不可写入 `unclassified`。母体和掺杂相互独立，只按操作者明确指示分组。信息不足时保留原值并询问，不从目标、化学式或固溶关系推断。每个样品最多 50 个标签，每个标签最多 60 个字符。元素须在摩尔质量表中，保存时规范大小写、去重并排序。掺杂未知为 `null`，明确未掺杂为 `[]`。不得依据助熔剂或配料差异自动判定掺杂。旧客户端省略这些字段时保留原值。每批最多 10 个样品，逐个确认后才写入。向提案写入 `parent_compound=null` 或 `parent_compound="unclassified"` 会导致整批返回 `400`。
+
+体系和母体的重命名、合并仅限登录后在网页「材料体系管理」中执行。只读和读写令牌访问 `POST /api/families/rename` 或 `POST /api/families/parents/rename` 均返回 `403`。
 
 AI 搜索每页返回 20 条摘要，`total`、`status_counts`、`undecided` 和 `success_rate` 均按全部命中样品计算。状态键 0 到 4 依次为失败、成功、待定、生长中、生长完成。后三种计为未判定。成功率为成功数除以成功与失败数之和，取值 0 到 1，没有已判定样品时为 `null`。
 

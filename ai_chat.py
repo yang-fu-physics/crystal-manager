@@ -31,11 +31,13 @@ TEXT_FIELDS = (
     'results', 'results_en', 'notes',
 )
 FLAG_FIELDS = ('has_electric', 'has_magnetic', 'has_specific_heat', 'has_xrd', 'has_edx', 'has_pdf')
-STORED_FIELDS = (*TEXT_FIELDS, *FLAG_FIELDS, 'family', 'dopants', 'tags', 'element_ratios', 'actual_masses',
+STORED_FIELDS = (*TEXT_FIELDS, *FLAG_FIELDS, 'family', 'parent_compound', 'dopants', 'tags', 'element_ratios', 'actual_masses',
                  'sintering_start', 'sintering_duration', 'sintering_end')
 CHANGE_PROPERTIES = {
     'family': {'type': 'string', 'maxLength': models.MAX_FAMILY_LENGTH,
-               'description': 'One parent material system, empty string clears it.'},
+               'description': 'One research family, empty string clears it.'},
+    'parent_compound': {'type': 'string', 'maxLength': models.MAX_FAMILY_LENGTH,
+                        'description': 'Explicit parent compound only. Never infer it. Empty string clears it.'},
     'dopants': {'type': ['array', 'null'], 'items': {'type': 'string'},
                 'description': 'Explicit dopant symbols only. null = unknown, [] = confirmed undoped.'},
     'tags': {'type': 'array', 'maxItems': models.MAX_TAGS,
@@ -102,6 +104,7 @@ TOOLS = [
                        'properties': {
                            'query': {'type': 'string'}, 'offset': {'type': 'integer', 'minimum': 0},
                            'family': {'type': 'string', 'description': 'Exact family or unclassified.'},
+                           'parent_compound': {'type': 'string', 'description': 'Exact parent, independent of family, or unclassified.'},
                            'dopant': {'type': 'string', 'description': 'Element symbol, unclassified, undoped or multi.'},
                            'tag': {'type': 'string', 'description': 'Exact custom label.'},
                        },
@@ -539,12 +542,12 @@ def chat_events(data, conversation_id, *, streaming=True):
                         proposals.append(prepare_note(arguments, journals, conversation_id))
                         result = {'saved': False}
                     elif name == 'search_samples':
-                        if (arguments.keys() - {'query', 'offset', 'family', 'dopant', 'tag'}
+                        if (arguments.keys() - {'query', 'offset', 'family', 'parent_compound', 'dopant', 'tag'}
                                 or not isinstance(arguments.get('query'), str)
                                 or type(arguments.get('offset')) is not int or arguments['offset'] < 0
-                                or any(not isinstance(arguments.get(k, ''), str) for k in ('family', 'dopant', 'tag'))):
+                                or any(not isinstance(arguments.get(k, ''), str) for k in ('family', 'parent_compound', 'dopant', 'tag'))):
                             raise BadRequest('搜索参数无效')
-                        filters = {k: arguments[k].strip() for k in ('family', 'dopant', 'tag') if k in arguments}
+                        filters = {k: arguments[k].strip() for k in ('family', 'parent_compound', 'dopant', 'tag') if k in arguments}
                         samples = models.get_all_samples(arguments['query'].strip() or None, **filters)
                         offset = arguments['offset']
                         counts = Counter(sample['is_successful'] for sample in samples)
@@ -556,7 +559,8 @@ def chat_events(data, conversation_id, *, streaming=True):
                             'success_rate': counts[1] / decided if decided else None,
                             'samples': [
                                 {'id': s['id'], 'target_product': s['target_product'], 'status': s['is_successful'],
-                                 'family': s['family'], 'dopants': s['dopants'], 'tags': s['tags']}
+                                 'family': s['family'], 'parent_compound': s['parent_compound'],
+                                 'dopants': s['dopants'], 'tags': s['tags']}
                                 for s in samples[offset:offset + 20]],
                         }
                     elif name == 'read_sample':

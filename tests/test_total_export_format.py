@@ -34,9 +34,9 @@ def test_total_csv_export_separates_method_actual_product_and_growth_process(cli
 
     assert response.status_code == 200
     rows = _csv_rows(response)
-    assert rows[0] == ["编号", "目标样品", "是否成功", "结果中的文字", "生长流程", "生长方法", "实际产物", "材料体系", "掺杂元素", "自定义标签"]
+    assert rows[0] == ["编号", "目标样品", "是否成功", "结果中的文字", "生长流程", "生长方法", "实际产物", "材料体系", "掺杂元素", "自定义标签", "母体化合物"]
     row = next(row for row in rows[1:] if row[0] == "total-zh")
-    assert len(row) == 10
+    assert len(row) == 11
     assert row[1] == "BiNiTe"
     assert row[2] == "成功"
     assert row[3] == "中文结果文字"
@@ -64,9 +64,9 @@ def test_total_csv_english_export_uses_english_fields_and_newline_growth_format(
 
     assert response.status_code == 200
     rows = _csv_rows(response)
-    assert rows[0] == ["Sample ID", "Target Sample", "Status", "Result Text", "Growth Process", "Growth Method", "Actual Product", "Family", "Dopants", "Tags"]
+    assert rows[0] == ["Sample ID", "Target Sample", "Status", "Result Text", "Growth Process", "Growth Method", "Actual Product", "Family", "Dopants", "Tags", "Parent Compound"]
     row = next(row for row in rows[1:] if row[0] == "total-en")
-    assert len(row) == 10
+    assert len(row) == 11
     assert row[1] == "BiNiTe"
     assert row[2] == "Done"
     assert row[3] == "English result text"

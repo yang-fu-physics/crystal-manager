@@ -219,6 +219,7 @@ const journal = (() => {
             draft = null;
             if (familyFilter !== name) {
                 familyFilter = name;
+                parentFilter = '';
                 dopantFilter = '';
             }
             highlightActive(null);
@@ -248,13 +249,44 @@ const journal = (() => {
         const box = byId('journalOverview');
         const all = catalog.filter(s => s.family === doc.family);
         const active = doc.family === familyFilter ? dopantFilter : '';
-        const visible = all.filter(s => s.is_successful !== 0 && matchesDopant(s, active))
+        const parent = doc.family === familyFilter ? parentFilter : '';
+        const scoped = all.filter(s => matchesParent(s, parent));
+        const visible = scoped.filter(s => s.is_successful !== 0 && matchesDopant(s, active))
             .sort((a, b) => (b.sintering_start || b.created_at || '').localeCompare(a.sintering_start || a.created_at || '')
                 || (b.created_at || '').localeCompare(a.created_at || ''));
         const success = all.filter(s => s.is_successful === 1).length;
         const fail = all.filter(s => s.is_successful === 0).length;
         box.innerHTML = '<strong>' + [j('total', all.length), getExportStatusLabel(1) + ' ' + success,
             j('undecided') + ' ' + (all.length - success - fail), getExportStatusLabel(0) + ' ' + fail].join(' · ') + '</strong>';
+        if (!all.length) return;
+        function addFilters(type, options, selected, label) {
+            const filters = document.createElement('div');
+            filters.className = 'journal-row journal-filters';
+            filters.innerHTML = '<small>' + label + '</small>';
+            for (const [key, count] of options) {
+                const chip = button(filterLabel(key, type) + ' ' + count, () => {
+                    if (familyFilter !== doc.family) {
+                        familyFilter = doc.family;
+                        parentFilter = dopantFilter = '';
+                    }
+                    if (type === 'parent') parentFilter = key === parentFilter ? '' : key;
+                    else dopantFilter = key === dopantFilter ? '' : key;
+                    expanded.clear();
+                    loadSampleList(searchInput.value);
+                }, 'journal-chip');
+                chip.setAttribute('aria-pressed', selected === key);
+                filters.append(chip);
+            }
+            box.append(filters);
+            return filters;
+        }
+        if (hasParents(all, doc.family)) {
+            addFilters('parent', familyOptions(all, 'parent_compound'), parent, classificationText('parent'));
+        }
+        const filters = addFilters('dopant', dopantOptions(scoped), active, j('filter'));
+        const explanation = document.createElement('small');
+        explanation.textContent = j('counts');
+        filters.append(explanation);
         const limit = mobile.matches ? 4 : 6;
         for (const key of ['success', 'pending']) {
             const items = visible.filter(s => (s.is_successful === 1) === (key === 'success'));
@@ -285,24 +317,6 @@ const journal = (() => {
             hint.textContent = j('noMatch');
             box.append(hint);
         }
-        if (!all.length) return;
-        const filters = document.createElement('div');
-        filters.className = 'journal-row journal-filters';
-        filters.innerHTML = '<small>' + j('filter') + '</small>';
-        for (const [key, count] of dopantOptions(all)) {
-            const chip = button(filterLabel(key, false) + ' ' + count, () => {
-                familyFilter = doc.family;
-                dopantFilter = key === active ? '' : key;
-                expanded.clear();
-                loadSampleList(searchInput.value);
-            }, 'journal-chip');
-            chip.setAttribute('aria-pressed', active === key);
-            filters.append(chip);
-        }
-        const explanation = document.createElement('small');
-        explanation.textContent = j('counts');
-        filters.append(explanation);
-        box.append(filters);
     }
 
     function markdown(el, content, markLines = false) {

@@ -16,7 +16,7 @@
 | `GET` / `HEAD` | `/api/families` | 允许 | 允许 | 返回全部体系（含 0 样品但有研究记录的体系）：`[{"name", "count", "version"}]` |
 | `GET` / `HEAD` | `/api/families/<family_name>` | 允许 | 允许 | 返回体系当前研究记录 `content` 及版本元数据（支持含 `/` 的体系名，需 URL 编码）；无记录的已知体系返回 `content: ""`, `id: null`；未知体系返回 `404` |
 | `POST` | `/api/proposals` | `403` | **允许** | 提交待网页人工确认的样品或研究记录方案；返回 **`HTTP 202`** + 相对 `review_url` |
-| 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/families/rename`, `/api/family-note*`, `/api/chat/*`, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
+| 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/families/rename`, `/api/families/parents/rename`, `/api/family-note*`, `/api/chat/*`, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
 
 ### 令牌安全边界
 - 未配置、留空、纯空白或非字符串均视为关闭（`401`）。
@@ -31,8 +31,9 @@
 ### `GET /api/samples`
 | 参数 | 类型 | 语义 |
 | :--- | :--- | :--- |
-| `q` | string | 模糊匹配（`LIKE`），覆盖 `id`、`target_product`、`actual_product`、`growth_method`、`growth_process`、`growth_process_en`、`results`、`results_en`、`notes`、`family`、`dopants`、`tags` |
+| `q` | string | 模糊匹配（`LIKE`），覆盖 `id`、`target_product`、`actual_product`、`growth_method`、`growth_process`、`growth_process_en`、`results`、`results_en`、`notes`、`family`、`parent_compound`、`dopants`、`tags` |
 | `family` | string | 精确匹配体系名；`unclassified` 匹配 `family == ""`；空值/省略表示不限 |
+| `parent_compound` | string | 精确匹配母体，可单独检索。省略或空值表示不限，`unclassified` 只匹配未指定 |
 | `dopant` | string | 精确元素符号（不区分大小写，**同时命中单掺与共掺样品**）；特殊值：`unclassified`（`dopants IS NULL`）、`undoped`（`dopants == []`）、`multi`（至少 2 种掺杂元素） |
 | `tag` | string | 精确匹配单个自定义标签 |
 | `sort` | string | `date`（默认，按 `sintering_start` 优先、否则 `created_at` 降序）或 `manual`（按手动排序 `sort_order` 升序） |
@@ -88,6 +89,7 @@
 | 字段 | 类型 | 限制与规则 |
 | :--- | :--- | :--- |
 | `family` | `string` | `strip()` 后 ≤ **120** 字符；`""` 清空；**`"unclassified"` 为保留值（`400`）** |
+| `parent_compound` | `string` | 去除首尾空白后最多 120 个字符，`""` 清空，更新时省略保留原值。禁止写入 `null` 或 `"unclassified"` |
 | `dopants` | `string[] \| null` | `null` = 未分类/未知；`[]` = 明确未掺杂；元素数组须为有效元素周期表符号（服务端规范大小写、去重并按字典序排序）；传字符串或无效符号返回 `400` |
 | `tags` | `string[]` | **全量替换**；最多 **50** 项，每项非空且 `strip()` 后 ≤ **60** 字符；自动保序去重；传 `null` 返回 `400` |
 | `target_product` | `string` | ≤ **20,000** 字符 |
@@ -151,8 +153,8 @@
 
 | 状态码 | 常见原因 | 处理方式 |
 | :---: | :--- | :--- |
-| `400` | 未知字段、空变更、超过批次/字符/标签上限、`family="unclassified"`、元素符号无效、`replace` 的 `old_text` 匹配 0 次或多次、混合提交 `operations` 与 `family_note` | 修正载荷后重试；`replace` 不唯一时补充前后文行 |
+| `400` | 未知字段、空变更、超过批次/字符/标签上限、写入 `family="unclassified"`、`parent_compound="unclassified"` 或 `parent_compound=null`、元素符号无效、`replace` 的 `old_text` 匹配 0 次或多次、混合提交 `operations` 与 `family_note` | 修正载荷后重试；`replace` 不唯一时补充前后文行 |
 | `401` | 令牌缺失、错误、已轮换或未在服务端 `config.py` 启用；或调用 `POST /api/proposals` 未带 Bearer 头 | 检查令牌配置与环境变量，切勿在回复中输出密钥 |
-| `403` | 用只读令牌（或与只读相同的读写令牌）调 `POST /api/proposals`；或尝试直接写库、删除、合并体系、查看历史版本、代为确认 | 确认读写令牌与只读令牌不同；超出权限的操作引导用户到网页端执行 |
+| `403` | 用只读令牌（或与只读相同的读写令牌）调 `POST /api/proposals`；或尝试直接写库、删除、重命名或合并体系及母体、查看历史版本、代为确认 | 确认读写令牌与只读令牌不同；超出权限的操作引导用户到网页端执行 |
 | `404` | 样品不存在、附件类别/ID 不匹配、附件文件缺失、或体系不存在（无样品且无记录） | 先检索核对编号/体系名；写研究记录前须先让该体系至少有一个已确认保存的样品 |
 | `409` | `create` 样品编号已存在；或 `family_note` 的 `version` 已过期 / `create` 时体系已有正文 | 重新读取最新样品或 `GET /api/families/<name>` 刷新 `version` 后重新构造提案 |
