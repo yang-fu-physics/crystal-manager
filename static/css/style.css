@@ -177,7 +177,6 @@ body {
 
 .search-box input {
     width: 100%;
-    padding: 8px 32px 8px 34px;
     background: var(--bg-input);
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
@@ -186,6 +185,10 @@ body {
     font-size: 20px;
     outline: none;
     transition: var(--transition);
+}
+
+.search-box input[type="text"] {
+    padding: 10px 34px 10px 36px;
 }
 
 .search-box input:focus {
