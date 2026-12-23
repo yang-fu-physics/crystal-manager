@@ -4,14 +4,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 
-async function openEditor(t) {
+async function openEditor(t, serverTime = '2026-01-01T12:00:00') {
     const dom = new JSDOM(fs.readFileSync('templates/index.html', 'utf8'), {
         url: 'https://example.test/', runScripts: 'outside-only', pretendToBeVisual: true,
     });
     const w = dom.window;
     t.after(() => w.close());
     await new Promise(resolve => w.addEventListener('load', resolve));
-    w.document.querySelector('meta[name=server-time]').content = '2026-01-01T12:00:00';
+    const clock = w.document.querySelector('meta[name=server-time]');
+    if (serverTime === null) clock.remove();
+    else clock.content = serverTime;
     w.updateChatContext = () => {};
     w.updateChatLanguage = () => {};
     w.matchMedia = () => ({matches: false, addEventListener() {}});
@@ -456,6 +458,32 @@ test('legacy schedules and manual phase changes preserve optimistic locking', as
     await w.editor.uploadFiles([new w.File(['a'], 'a.dat')], 'datafiles');
     await w.editor.saveSample();
     assert.equal(version, '"auto"');
+});
+
+test('missing server time keeps the saved phase when refreshing', async t => {
+    const w = await openEditor(t, null);
+    const sample = {id: 'B', is_successful: 3, status_auto: true, sintering_duration: 2,
+        sintering_start: '2026-01-01T11:00'};
+    w.fetch = async () => ({ok: true, headers: {get: () => '"v"'}, json: async () => sample});
+    await w.editor.selectSample('B', false);
+    w.refreshSintering();
+    assert.ok(w.document.getElementById('toggleGrowing').classList.contains('active'));
+    assert.ok(!w.document.getElementById('togglePending').classList.contains('active'));
+});
+
+test('To Do completion refreshes the full catalog even while searching', async t => {
+    const w = await openEditor(t);
+    const urls = [];
+    w.document.getElementById('searchInput').value = 'D';
+    w.fetch = async url => {
+        urls.push(url);
+        return {ok: true, json: async () => url.endsWith('sync_todo')
+            ? {success: true, completed_samples: ['B']} : [{id: 'D', family: 'A'}]};
+    };
+    await w.editor.loadSampleList();
+    urls.length = 0;
+    await w.syncGrowingTasks();
+    assert.ok(urls.includes('/api/samples'));
 });
 
 test('sintering preview follows the server clock and respects manual conclusions', async t => {

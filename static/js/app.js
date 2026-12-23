@@ -10,7 +10,7 @@ const pendingAttachmentFlags = new Set();
 let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
 let autoPhase = false;
-const serverWallTime = Date.parse(document.querySelector('meta[name=server-time]').content + 'Z');
+const serverWallTime = Date.parse(document.querySelector('meta[name=server-time]')?.content + 'Z');
 const clockOffset = Number.isFinite(serverWallTime) ? serverWallTime - Date.now() : null;
 let isNewSample = false;      // 是否是新建样品
 let originalData = null;      // 编辑前的原始数据 (用于退出编辑恢复)
@@ -754,7 +754,7 @@ async function syncGrowingTasks() {
             if (data.success && data.completed_samples && data.completed_samples.length > 0) {
                 const ids = data.completed_samples.join(', ');
                 showToast(`样品 ${ids} 已生长完成！已自动更新。`, 'success');
-                await loadSampleList(searchInput.value);
+                await loadSampleList(searchInput.value, true);
                 const id = currentSampleId;
                 if (id && data.completed_samples.includes(id)) {
                     const original = originalData;
@@ -2854,6 +2854,7 @@ function phaseAt(start, hours) {
 }
 
 function previewPhase() {
+    if (clockOffset === null) return;
     if (!autoPhase && !togglePending.classList.contains('active') && !toggleGrowing.classList.contains('active')) return;
     const phase = phaseAt(sinteringStartInput.value, sinteringDurationInput.value);
     if (phase === null && !autoPhase) return;
