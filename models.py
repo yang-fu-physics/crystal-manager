@@ -265,11 +265,31 @@ def get_sample_subfolder(sample_id: str, subtype: str) -> str:
 # Sample CRUD
 # ============================================================
 
+def sintering_status(start, duration, now):
+    """Return the phase of a complete local schedule, or None for manual tracking."""
+    if not start or type(duration) not in (int, float) or not 0 <= duration < float('inf'):
+        return None
+    try:
+        began = datetime.fromisoformat(start)
+    except (TypeError, ValueError):
+        return None  # Legacy records may contain free-form dates.
+    if began.tzinfo is not None:
+        return None
+    if now < began:
+        return 2
+    return 3 if (now - began).total_seconds() < duration * 3600 else 4
+
+
 def sample_to_dict(row):
     """将数据库行转为字典"""
     if row is None:
         return None
     d = dict(row)
+    if d['is_successful'] in (2, 3):
+        phase = sintering_status(d['sintering_start'], d['sintering_duration'], config.get_local_now())
+        if phase is not None:
+            d['status_auto'] = True
+            d['is_successful'] = phase
     d['tags'] = json.loads(d['tags'])
     if d['dopants'] is not None:
         d['dopants'] = json.loads(d['dopants'])
@@ -446,6 +466,13 @@ def create_sample(data, *, conn=None):
         return get_sample(data['id'], conn=conn)
 
 
+def _matches_snapshot(latest, expected):
+    if latest.get('status_auto') != expected.get('status_auto'):
+        return False
+    return all(value == expected[key] for key, value in latest.items()
+               if key != 'is_successful' or not latest.get('status_auto'))
+
+
 class SampleChangedError(Exception):
     pass
 
@@ -457,7 +484,7 @@ def update_sample(sample_id, data, expected_sample=None, *, conn=None):
     with transaction(conn) as conn:
         if expected_sample is not None:
             latest = sample_to_dict(conn.execute("SELECT * FROM samples WHERE id = ?", (sample_id,)).fetchone())
-            if latest is None or any(value != expected_sample[key] for key, value in latest.items()):
+            if latest is None or not _matches_snapshot(latest, expected_sample):
                 raise SampleChangedError('样品已发生变化，请重新生成方案')
         if new_id != sample_id:
             conn.execute("PRAGMA defer_foreign_keys = ON")
@@ -489,7 +516,7 @@ def delete_sample(sample_id, expected_sample=None, *, conn=None):
     with transaction(conn) as conn:
         if expected_sample is not None:
             latest = sample_to_dict(conn.execute("SELECT * FROM samples WHERE id = ?", (sample_id,)).fetchone())
-            if latest is None or any(value != expected_sample[key] for key, value in latest.items()):
+            if latest is None or not _matches_snapshot(latest, expected_sample):
                 raise SampleChangedError('样品已发生变化，不能撤销新建')
         # 获取附件路径以便删除文件
         photos = conn.execute("SELECT filepath FROM photos WHERE sample_id = ?", (sample_id,)).fetchall()

@@ -184,6 +184,7 @@ const journal = (() => {
             currentSampleId = originalData = sampleETag = null;
             isEditing = isNewSample = false;
             sampleEdits = 0;
+            autoPhase = false;
             sampleForm.style.display = emptyState.style.display = 'none';
             page.hidden = false;
             back.hidden = true;

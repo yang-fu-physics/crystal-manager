@@ -276,7 +276,9 @@ def ms_disconnect():
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    response = Response(render_template('index.html', server_time=config.get_local_now().isoformat(timespec='milliseconds')))
+    response.cache_control.no_store = True
+    return response
 
 
 # ============================================================
@@ -689,7 +691,7 @@ def confirm_sample_chat():
         if creating:
             result = models.create_sample(values, conn=conn)
         else:
-            result = models.update_sample(proposal['sample_id'], {**ai_chat.sample_record(current), **values},
+            result = models.update_sample(proposal['sample_id'], {**ai_chat.stored_record(current), **values},
                                           expected_sample=current, conn=conn)
         result['undo_token'] = ai_chat.undo_token(current, result, conversation_id)
         result['conversation_version'] = chat_history.transition(
@@ -1582,13 +1584,7 @@ def export_sample_word(sample_id):
     for label, value in _classification_fields(sample, lang).items():
         add_row(label, value)
     
-    status_map_zh = {0: '失败', 1: '成功'}
-    status_map_en = {0: 'Fail', 1: 'Success'}
-    s_val = sample.get('status', sample.get('is_successful', 2))
-    if s_val not in [0, 1]:
-        s_val_str = '待定' if lang == 'zh' else 'Pending'
-    else:
-        s_val_str = status_map_zh.get(s_val, '待定') if lang == 'zh' else status_map_en.get(s_val, 'Pending')
+    s_val_str = _format_export_status(sample.get('is_successful', 2), lang)
     add_row('状态' if lang == 'zh' else 'Status', s_val_str)
     
     measurements = []
@@ -1634,8 +1630,8 @@ def export_sample_word(sample_id):
         p.add_run(time_label).bold = True
         to_label = ' 到 ' if lang == 'zh' else ' to '
         p.add_run(f"{sample.get('sintering_start', '—')}{to_label}{sample.get('sintering_end', '—')} ")
-        if sample.get('sintering_duration'):
-            p.add_run(f"({sample.get('sintering_duration')} h)")
+        if sample.get('sintering_duration') is not None:
+            p.add_run(f"({sample['sintering_duration'] or 0} h)")
     growth_process = sample.get('growth_process_en', '') if lang == 'en' else sample.get('growth_process', '')
     if growth_process:
         doc.add_paragraph(growth_process)

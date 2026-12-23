@@ -4,13 +4,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 
-async function openEditor(t) {
+async function openEditor(t, serverTime = '2026-01-01T12:00:00') {
     const dom = new JSDOM(fs.readFileSync('templates/index.html', 'utf8'), {
         url: 'https://example.test/', runScripts: 'outside-only', pretendToBeVisual: true,
     });
     const w = dom.window;
     t.after(() => w.close());
     await new Promise(resolve => w.addEventListener('load', resolve));
+    const clock = w.document.querySelector('meta[name=server-time]');
+    if (serverTime === null) clock.remove();
+    else clock.content = serverTime;
     w.updateChatContext = () => {};
     w.updateChatLanguage = () => {};
     w.matchMedia = () => ({matches: false, addEventListener() {}});
@@ -458,6 +461,79 @@ test('filter triggers toggle and keep stable family and element ordering', async
         }
         rows.reverse();
     }
+});
+
+test('legacy schedules and manual phase changes preserve optimistic locking', async t => {
+    const w = await openEditor(t);
+    assert.equal(w.phaseAt('2026-01-01 11:00', 2), 3);
+    assert.equal(w.phaseAt('2026-01-01', 1), 4);
+    assert.equal(w.phaseAt('2026-01-01', Infinity), null);
+    assert.equal(w.phaseAt('invalid', 1), null);
+    let automatic = true, version;
+    w.fetch = async (url, options = {}) => {
+        if (options.method === 'PUT') version = options.headers['If-Match'];
+        const data = {id: 'B', is_successful: 4, ...(automatic ? {status_auto: true} : {})};
+        return {ok: true, headers: {get: () => automatic ? '"auto"' : '"manual"'},
+            json: async () => url.includes('?') ? [] : data};
+    };
+    await w.editor.selectSample('B', false);
+    automatic = false;
+    await w.editor.uploadFiles([new w.File(['a'], 'a.dat')], 'datafiles');
+    await w.editor.saveSample();
+    assert.equal(version, '"auto"');
+});
+
+test('missing server time keeps the saved phase when refreshing', async t => {
+    const w = await openEditor(t, null);
+    const sample = {id: 'B', is_successful: 3, status_auto: true, sintering_duration: 2,
+        sintering_start: '2026-01-01T11:00'};
+    w.fetch = async () => ({ok: true, headers: {get: () => '"v"'}, json: async () => sample});
+    await w.editor.selectSample('B', false);
+    w.refreshSintering();
+    assert.ok(w.document.getElementById('toggleGrowing').classList.contains('active'));
+    assert.ok(!w.document.getElementById('togglePending').classList.contains('active'));
+});
+
+test('To Do completion refreshes the full catalog even while searching', async t => {
+    const w = await openEditor(t);
+    const urls = [];
+    w.document.getElementById('searchInput').value = 'D';
+    w.fetch = async url => {
+        urls.push(url);
+        return {ok: true, json: async () => url.endsWith('sync_todo')
+            ? {success: true, completed_samples: ['B']} : [{id: 'D', family: 'A'}]};
+    };
+    await w.editor.loadSampleList();
+    urls.length = 0;
+    await w.syncGrowingTasks();
+    assert.ok(urls.includes('/api/samples'));
+});
+
+test('sintering preview follows the server clock and respects manual conclusions', async t => {
+    const w = await openEditor(t);
+    const get = id => w.document.getElementById(id);
+    w.editor.bindEvents();
+    get('togglePending').click();
+    get('btnNow').click();
+    assert.equal(get('sinteringStart').value, '2026-01-01T12:00');
+    const set = (id, value) => {
+        get(id).value = value;
+        get(id).dispatchEvent(new w.Event('input', {bubbles: true}));
+    };
+    const active = id => assert.ok(get(id).classList.contains('active'), id);
+    set('sinteringDuration', '1.5');
+    active('toggleGrowing');
+    set('sinteringStart', '2026-01-01T09:00');
+    active('toggleDone');
+    set('sinteringStart', '2026-01-01T13:00');
+    active('togglePending');
+    const now = w.Date.now();
+    w.Date.now = () => now + 3600000;
+    w.refreshSintering();
+    active('toggleGrowing');
+    get('toggleSuccess').click();
+    set('sinteringDuration', '0');
+    active('toggleSuccess');
 });
 
 test('journal shortcuts, safe links, tasks, filters and unsaved drafts', async t => {

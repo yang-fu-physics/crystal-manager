@@ -162,10 +162,17 @@ def sample_record(sample):
             **{key: sample[key] for key in STORED_FIELDS}}
 
 
+def stored_record(sample):
+    record = sample_record(sample)
+    if sample.get('status_auto'):
+        record['status'] = 2  # A clock transition is not an edit or a manual completion.
+    return record
+
+
 def fingerprint(sample):
     if sample is None:
         return None
-    content = {**sample_record(sample), 'updated_at': sample['updated_at']}
+    content = {**stored_record(sample), 'updated_at': sample['updated_at']}
     return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -269,15 +276,27 @@ def prepare_change(operation, sample_id, changes, conversation_id):
             'mass': round(mass * item['ratio'] / reference['ratio'] * elenmentsmasstable[item['element']] / elenmentsmasstable[reference['element']], 4),
         } for item in ratios] if mass is not None else [])
 
+    previous = stored_record(existing) if existing else {}
     if operation == 'create':
         changes.setdefault('status', 2)
-    changes = {key: value for key, value in changes.items() if key not in before or value != before[key]}
+    planned = {**previous, **changes}
+    phase = models.sintering_status(planned.get('sintering_start'), planned.get('sintering_duration'),
+                                    config.get_local_now())
+    if changes.get('status') == 3 and phase is not None:
+        changes['status'] = 2
+    changes = {key: value for key, value in changes.items() if previous.get(key) != value or key not in previous}
     if not changes:
         raise BadRequest('方案没有改变任何字段')
     proposal = {'id': uuid.uuid4().hex, 'operation': operation, 'sample_id': sample_id, 'changes': changes,
                 'version': fingerprint(existing), 'conversation_id': conversation_id}
+    preview = dict(changes)
+    if changes.keys() & {'status', 'sintering_start', 'sintering_duration'}:
+        if planned['status'] in (2, 3):
+            preview['status'] = planned['status'] if phase is None else phase
+            if preview['status'] == before.get('status') and 'status' not in changes:
+                del preview['status']
     return {'operation': operation, 'sample_id': sample_id,
-            'diff': [{'field': key, 'before': before.get(key), 'after': value} for key, value in changes.items()],
+            'diff': [{'field': key, 'before': before.get(key), 'after': value} for key, value in preview.items()],
             'token': signer().dumps(proposal)}
 
 
@@ -337,7 +356,7 @@ def confirmed_change(token, conversation_id, *, conn=None):
 def undo_token(before, after, conversation_id):
     return signer('crystal-chat-undo').dumps({
         'id': uuid.uuid4().hex,
-        'sample_id': after['id'], 'before': sample_record(before) if before else None,
+        'sample_id': after['id'], 'before': stored_record(before) if before else None,
         'version': fingerprint(after), 'conversation_id': conversation_id,
     })
 

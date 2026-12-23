@@ -90,6 +90,9 @@ experimental conditions, weighing mass, measurement flags, or results.
 - The operator must supply the new ID. Ask for missing necessary information;
   if they explicitly want a blank record, omit unknown fields. New status defaults
   to Pending. Never overwrite a matching existing ID.
+- With both start and duration, pending and growing samples follow the system
+  clock automatically. Omit status for schedule-only changes. Manual success,
+  failure and completion take precedence. Completion does not imply success.
 
 ## Changing growth procedures and schedules
 

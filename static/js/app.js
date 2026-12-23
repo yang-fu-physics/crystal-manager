@@ -18,6 +18,9 @@ let attachmentRequest = 0;
 const pendingAttachmentFlags = new Set();
 let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
+let autoPhase = false;
+const serverWallTime = Date.parse(document.querySelector('meta[name=server-time]')?.content + 'Z');
+const clockOffset = Number.isFinite(serverWallTime) ? serverWallTime - Date.now() : null;
 let isNewSample = false;      // 是否是新建样品
 let originalData = null;      // 编辑前的原始数据 (用于退出编辑恢复)
 let allElements = {};         // 元素摩尔质量表
@@ -744,6 +747,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     bindClassification();
     bindEvents();
     bindTextareaResize();
+    setInterval(refreshSintering, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSintering(); });
     checkMsStatus(); // 检查 Microsoft To Do 连接状态
 });
 
@@ -758,16 +763,28 @@ async function syncGrowingTasks() {
             if (data.success && data.completed_samples && data.completed_samples.length > 0) {
                 const ids = data.completed_samples.join(', ');
                 showToast(`样品 ${ids} 已生长完成！已自动更新。`, 'success');
-                setTimeout(() => {
-                    loadSampleList(searchInput.value);
-                    // 如果正在编辑的样品正好完成了，静默更新状态按钮，避免用户保存时将其又覆盖为生长中
-                    if (currentSampleId && data.completed_samples.includes(currentSampleId)) {
-                        const toggleDone = document.getElementById('toggleDone');
-                        const toggleGrowing = document.getElementById('toggleGrowing');
-                        if (toggleGrowing) toggleGrowing.classList.remove('active');
-                        if (toggleDone) toggleDone.classList.add('active');
+                await loadSampleList(searchInput.value, true);
+                const id = currentSampleId;
+                if (id && data.completed_samples.includes(id)) {
+                    const original = originalData;
+                    const version = sampleETag;
+                    const detail = await fetch(`/api/samples/${encodeURIComponent(id)}`);
+                    if (!detail.ok) throw new Error(t('messages.fetchSampleFailed'));
+                    const saved = await detail.json();
+                    if (original !== originalData || version !== sampleETag || id !== currentSampleId ||
+                        saved.status_auto || saved.is_successful !== 4 || sampleForm.style.display === 'none') return;
+                    const expected = {...original, is_successful: 4};
+                    delete expected.status_auto;
+                    if (JSON.stringify(saved) !== JSON.stringify(expected)) return;
+                    originalData = saved;
+                    sampleETag = sampleVersion(detail);
+                    if (autoPhase || toggleGrowing.classList.contains('active')) {
+                        autoPhase = false;
+                        for (const button of [toggleSuccess, toggleFail, togglePending, toggleGrowing, toggleDone]) {
+                            button.classList.toggle('active', button === toggleDone);
+                        }
                     }
-                }, 2000);
+                }
             }
         }
     } catch (e) {
@@ -914,6 +931,8 @@ function bindEvents() {
     function activateToggle(target) {
         toggles.forEach(t => t && t.classList.remove('active'));
         if (target) target.classList.add('active');
+        autoPhase = false;
+        if (target === toggleGrowing || target === togglePending) previewPhase();
     }
     
     toggleSuccess.addEventListener('click', () => activateToggle(toggleSuccess));
@@ -955,14 +974,11 @@ function bindEvents() {
 
     // Sintering time
     btnNow.addEventListener('click', () => {
-        const now = new Date();
-        // Format to datetime-local value: YYYY-MM-DDTHH:MM
-        const pad = n => String(n).padStart(2, '0');
-        const local = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
-        sinteringStartInput.value = local;
+        if (clockOffset === null) return showToast(t('messages.fetchSampleFailed'), 'error');
+        sinteringStartInput.value = new Date(Date.now() + clockOffset).toISOString().slice(0, 16);
         updateSinteringEnd();
     });
-    sinteringStartInput.addEventListener('change', updateSinteringEnd);
+    sinteringStartInput.addEventListener('input', updateSinteringEnd);
     sinteringDurationInput.addEventListener('input', updateSinteringEnd);
 
     sampleIdInput.addEventListener('input', updateCalcDisplays);
@@ -1381,6 +1397,7 @@ function createNewSample() {
     toggleSpecificHeat.classList.remove('active');
 
     // Clear sintering time
+    autoPhase = false;
     sinteringStartInput.value = '';
     sinteringDurationInput.value = '';
     sinteringEndInput.value = '';
@@ -1427,6 +1444,7 @@ function fillForm(sample) {
     toggleGrowing.classList.remove('active');
     if (toggleDone) toggleDone.classList.remove('active');
 
+    autoPhase = !!sample.status_auto;
     let sVal = sample.status !== undefined ? sample.status : sample.is_successful;
     if (sVal === 2) {
         togglePending.classList.add('active');
@@ -1567,7 +1585,7 @@ async function saveSample() {
         ...chipValues,
         growth_method: growthMethodInput.value.trim(),
         actual_product: actualProductInput.value.trim(),
-        status: statusVal,
+        status: autoPhase ? 2 : statusVal,
         has_electric: hasElectric,
         has_magnetic: hasMagnetic,
         has_specific_heat: hasSpecificHeat,
@@ -1663,6 +1681,7 @@ function cancelEdit() {
     selectionRequest++;
     if (isNewSample) {
         // 退出新建
+        autoPhase = false;
         sampleForm.style.display = 'none';
         emptyState.style.display = 'flex';
         isEditing = false;
@@ -1691,6 +1710,7 @@ async function deleteSample() {
 
         if (selectionRequest !== deletingSelection) return loadSampleList(searchInput.value, true);
         showToast(t('messages.deleteSuccess'), 'success');
+        autoPhase = false;
         sampleForm.style.display = 'none';
         emptyState.style.display = 'flex';
         currentSampleId = null;
@@ -1738,6 +1758,7 @@ function copySample() {
     toggleFail.classList.remove('active');
     togglePending.classList.add('active');
     toggleGrowing.classList.remove('active');
+    toggleDone.classList.remove('active');
 
     toggleElectric.classList.remove('active');
     toggleMagnetic.classList.remove('active');
@@ -1747,6 +1768,7 @@ function copySample() {
     if (togglePDF) togglePDF.classList.remove('active');
 
     // Clear sintering time for copy
+    autoPhase = false;
     sinteringStartInput.value = '';
     sinteringDurationInput.value = '';
     sinteringEndInput.value = ''
@@ -1962,7 +1984,8 @@ async function refreshAttachments(id, flag) {
 
     const collections = ['photos', 'xrd_images', 'edx_images', 'data_files', 'other_files'];
     // 上传只能改变对应测量标记。其他字段发生变化时保留旧版本，交由保存时提示冲突。
-    const sameRecord = Object.keys(sample).every(key =>
+    const sameRecord = !!original.status_auto === !!sample.status_auto && Object.keys(sample).every(key =>
+        (key === 'is_successful' && original.status_auto && sample.status_auto) ||
         collections.includes(key) || (pendingAttachmentFlags.has(key) && sample[key] === 1) ||
         JSON.stringify(original[key]) === JSON.stringify(sample[key]));
     for (const key of collections) original[key] = sample[key];
@@ -2792,6 +2815,7 @@ window.handleMsTodo = handleMsTodo;
  */
 function isoToDatetimeLocal(isoStr) {
     if (!isoStr) return '';
+    if (/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?$/.test(isoStr)) return isoStr.slice(0, 16).replace(' ', 'T');
     // Support both ISO ("2026-04-16T14:30:00") and already-local formats
     let d;
     try {
@@ -2813,10 +2837,45 @@ function datetimeLocalToIso(localStr) {
     return localStr || '';
 }
 
+// Represent the configured server's local clock as UTC to avoid browser timezone/DST conversions.
+function phaseAt(start, hours) {
+    if (clockOffset === null || !start || hours == null || String(hours).trim() === '') return null;
+    const duration = Number(hours);
+    const local = start.replace(' ', 'T');
+    if (!/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)?$/.test(local)) return null;
+    const began = Date.parse((local.length === 10 ? local + 'T00:00' : local) + 'Z');
+    const elapsed = Date.now() + clockOffset - began;
+    if (!Number.isFinite(elapsed) || !Number.isFinite(duration) || duration < 0) return null;
+    return elapsed < 0 ? 2 : elapsed < duration * 3600000 ? 3 : 4;
+}
+
+function previewPhase() {
+    if (clockOffset === null) return;
+    if (!autoPhase && !togglePending.classList.contains('active') && !toggleGrowing.classList.contains('active')) return;
+    const phase = phaseAt(sinteringStartInput.value, sinteringDurationInput.value);
+    if (phase === null && !autoPhase) return;
+    autoPhase = phase !== null;
+    togglePending.classList.toggle('active', phase === null || phase === 2);
+    toggleGrowing.classList.toggle('active', phase === 3);
+    toggleDone.classList.toggle('active', phase === 4);
+}
+
+function refreshSintering() {
+    if (document.hidden) return;
+    if (autoPhase) previewPhase();
+    const changed = catalog.some(s => {
+        if (!s.status_auto) return false;
+        const phase = phaseAt(s.sintering_start, s.sintering_duration);
+        return phase !== null && phase !== s.is_successful;
+    });
+    if (changed && !isReorderMode) loadSampleList(searchInput.value, true);
+}
+
 /**
  * Compute sintering end time from start + duration, display in sinteringEndInput.
  */
 function updateSinteringEnd() {
+    previewPhase();
     const startVal = sinteringStartInput.value;
     const durVal = sinteringDurationInput.value;
 
@@ -2825,7 +2884,7 @@ function updateSinteringEnd() {
         return;
     }
 
-    const startDate = new Date(startVal);
+    const startDate = new Date(startVal + 'Z');
     const durationHours = parseFloat(durVal);
 
     if (isNaN(startDate.getTime()) || isNaN(durationHours) || durationHours < 0) {
@@ -2834,10 +2893,10 @@ function updateSinteringEnd() {
     }
 
     const endDate = new Date(startDate.getTime() + durationHours * 3600 * 1000);
-    const pad = n => String(n).padStart(2, '0');
+    if (isNaN(endDate.getTime())) { sinteringEndInput.value = ''; return; }
     const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    const weekday = weekdays[endDate.getDay()];
-    const endStr = `${endDate.getFullYear()}-${pad(endDate.getMonth()+1)}-${pad(endDate.getDate())} ${pad(endDate.getHours())}:${pad(endDate.getMinutes())}  ${weekday}`;
+    const weekday = weekdays[endDate.getUTCDay()];
+    const endStr = endDate.toISOString().slice(0, 16).replace('T', ' ') + '  ' + weekday;
     sinteringEndInput.value = endStr;
 }
 

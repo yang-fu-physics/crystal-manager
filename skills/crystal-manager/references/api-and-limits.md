@@ -110,6 +110,7 @@
 | `reference_mass` | `number` | 有限数值 `0 < m <= 50`（参考元素克数）；服务端自动重算 `actual_masses` |
 
 **禁止直接提交的派生字段**（提交会返回 `400`）：
+- `status_auto`（只读，返回 `true` 表示按有效起止时间自动显示 2 / 3 / 4。只改时间时省略 `status`，手动指定 0 / 1 / 4 会停止跟踪）
 - `sintering_end`（由服务端根据 `sintering_start` + `sintering_duration` 自动计算）
 - `actual_masses`（由服务端根据 `element_ratios` + `reference_mass` + 摩尔质量表自动计算）
 - `id`、`created_at`、`updated_at`、`is_successful`（改状态用 `status`）
