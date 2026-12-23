@@ -24,8 +24,8 @@ def get_local_now() -> datetime:
 # ============================================================
 # 登录密码 (局域网安全)
 # ============================================================
-LOGIN_PASSWORD = "your-password-here"  # 修改为你自己的密码
-SECRET_KEY = "change-me-to-a-random-string"  # Flask session 密钥
+LOGIN_PASSWORD = ""  # 修改为你自己的密码
+SECRET_KEY = ""  # 不可复用任何密码、API 令牌或客户端密钥。独立生成并持久保存 secrets.token_urlsafe(32) 的结果
 APP_PORT = 5000  # 服务端口
 
 # 外部只读接口允许查询样品、下载附件和读取当前体系研究记录。用 secrets.token_urlsafe(32) 生成令牌，字符串空值表示关闭。

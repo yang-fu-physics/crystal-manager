@@ -86,8 +86,11 @@ cp config.py.example config.py
 
 然后编辑 `config.py`，修改以下内容：
 
+启动或升级前请设置专用登录密码，并用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 一次性生成 SECRET_KEY。请将密钥保存在私有 config.py 中，重启时沿用，切勿提交此文件。空值、示例凭据、与密码相同或少于 32 个字符的签名密钥会阻止启动。轮换密钥会使现有登录、待确认方案和撤销凭据失效。
+
 ```python
-LOGIN_PASSWORD = "your-password"                # 登录密码
+LOGIN_PASSWORD = ""                            # 登录密码
+SECRET_KEY = ""                                # 独立随机签名密钥
 APP_PORT = 5000                                 # 服务端口
 TIMEZONE_OFFSET_HOURS = 8                       # 系统时区偏移量 (如北京时间为 8)
 OPENAI_API_KEY = "sk-your-api-key"              # EDX 识别与手动翻译用 API Key

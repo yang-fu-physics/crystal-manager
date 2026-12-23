@@ -33,7 +33,7 @@ def _build_config_stub():
     config.FULL_BACKUP_INTERVAL_HOURS = 168
     config.FULL_BACKUP_KEEP_COUNT = 10
 
-    config.SECRET_KEY = "x"
+    config.SECRET_KEY = "test-application-secret-for-isolated-tests"
     config.LOGIN_PASSWORD = "x"
     config.APP_PORT = 5000
 
