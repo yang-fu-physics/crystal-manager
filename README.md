@@ -40,16 +40,16 @@ The assistant searches saved text, reads multiple exact sample IDs for compariso
 - **Basic Info** — Sample ID, Target Product, Actual Product, Growth Method, Status (Success/Fail/Pending/Growing/Completed), Unique Measurements (Electric/Magnetic/Specific heat), Growth Process & Sintering Time Tracking, Results, Notes. List cards show the method to the right of the target and actual product on a separate line below. The method input sits to the left of the sintering times. Copying preserves the method and clears actual product. Both fields support search, Word/CSV/PPTX export, confirmed AI changes and database backups.
 - **Enhanced Navigation & UX** — One-click fast previous/next navigation, auto-resizing textareas, intelligent anti-scroll during saves, and smart duplication that preserves custom reference elements.
 - **Mass Calculation** — Intuitive display of current context (ID/Product); input element molar ratios + mass of one reference element to automatically calculate the required mass for other elements.
-- **Export** — Export all samples as CSV or PPTX, or export individual sample reports (bilingual) directly to Microsoft Word (`.docx`). The PPTX export starts with an overview table containing Sample ID, Target Sample, and Status, followed by one slide per sample with a color-coded title and separate areas for results, growth process, growth method, and actual product. Intelligent filename generation based on ID, target product, and status.
-- **Photos & XRD** — Multiple photo/XRD image uploads (supports camera capture), automatic lazy-loaded thumbnails, zoom preview, and perfectly restored original filenames upon download. XRD/EDX statuses are automatically adjusted based on uploads. PDFs and other non-image attachments download for viewing in a local application. Word export perfectly formats image spacing and omits filenames for physical photos to maintain report cleanliness.
-- **EDX Analysis** — Upload EDX spectrum images (auto-generates thumbnails) → uses GPT Vision API to automatically recognize INCA-style elemental composition, with manual reordering support for EDX data cards.
+- **Language-Specific Export (Word / CSV / PPTX)** — Export individual bilingual sample reports to Microsoft Word (`.docx`, named by Sample ID, target product, and status) or batch-export samples to CSV or PPTX (browser batch downloads use `samples_export_<lang>_<date>.csv`/`.pptx`; server responses use timestamped `samples_export_*.csv`/`.pptx`). Word uses the `lang` parameter to pick the matching saved fields (`zh` → `growth_process` / `results`, `en` → `growth_process_en` / `results_en`) without cross-language fallback. Total CSV/PPTX exports open a sample-selection dialog using the default date-sorted sample list, pre-selecting samples matching the current family, parent, and dopant filters while keeping selections across filter changes; generated CSV/PPTX files output in exact reverse of that default date-sorted order (not inheriting manual drag order or the input order of `sample_ids`). CSV keeps the first seven columns in order, appends `Family`, `Dopants`, `Tags`, and `Parent Compound` after Actual Product, and neutralizes spreadsheet formula injection. Word and PPTX display `Parent Compound` only when filled; PPTX starts with an overview table (Sample ID, Target Sample, Status) followed by one color-coded slide per sample showing results, growth process, growth method, and actual product. Element ratios appear on the first line of Growth Process; Growth Method and Actual Product keep their saved text in both languages. `GET` export routes continue exporting all samples for backward compatibility; selected exports use `POST` with a JSON `sample_ids` list. Unsaved drafts are excluded.
+- **Photos & XRD** — Multiple photo/XRD image uploads (supports camera capture), automatic lazy-loaded thumbnails, zoom preview, and original-filename downloads (including direct download buttons on image cards). XRD/EDX statuses adjust automatically on upload. PDFs and other non-image attachments download for viewing in a local application. Word export centers images cleanly and omits filenames for physical photos.
+- **EDX Analysis** — Upload EDX spectrum images (auto-generates thumbnails) → uses Vision API to automatically recognize INCA-style elemental composition, with manual reordering support for EDX data cards and preservation of existing results on recognition failure.
 - **Data & Other Files** — Upload/download `.dat/.csv/.txt/.pdf` and any other ad-hoc attachment files with reliable strict original filename retention.
-- **Microsoft To Do Integration** — Bind your Microsoft account to automatically sync sintering end times directly to To Do for robust cross-device reminders.
+- **Microsoft To Do Integration** — Bind your Microsoft account (requires an active login session and session-bound OAuth `state`) to automatically sync sintering end times to To Do for cross-device reminders, with explicit disconnect/reset support.
 - **Global Timezone Configuration** — Independent timezone setting decoupled from server location to ensure consistent time synchronization between frontend and database.
 - **Bilingual & Responsive UI** — Seamless dynamic i18n switching (EN/ZH); deep layout and touch optimizations for mobile and tablet, plus a widescreen fullscreen mode.
 - **Bilingual Results & Growth Process with Manual Translation** — Chinese and English results are stored separately (`results` / `results_en`), and growth processes are stored separately (`growth_process` / `growth_process_en`). Legacy Chinese growth text is preserved during migration; the new English field starts empty and is not batch-translated. The Chinese UI shows the `en to cn` button and the English UI shows `cn to en` for both sections. Translation uses `POST /api/results/translate`, directly reusing the same OpenAI-compatible API, client, and configuration as EDX image recognition. It updates only the current form draft; use manual save by clicking Save/保存, with no auto-save to the database. Copying a sample preserves both growth-process fields while results remain cleared.
-- **Language-Specific Word/CSV/PPTX Export** — Word exports use the `lang` value to select corresponding saved fields (`zh` → `growth_process` / `results`, `en` → `growth_process_en` / `results_en`) and never fall back across languages. Total CSV/PPTX exports first open a sample-selection dialog, initially select all samples matching the current family, parent and dopant filters, and keep selections when switching filters. The selection dialog keeps the current sample-list order, while the actual CSV/PPTX output uses the exact reverse of that current order, so no independent time-field sorting is applied. CSV keeps the first seven columns in order and appends Family, Dopants, Tags and Parent Compound after Actual Product. Word and PPTX show the parent only when filled. Element ratios are placed on the first line of the Growth Process cell and the language-specific growth process follows on a new line. Growth Method and Actual Product use their saved text in both languages. PPTX creates one overview table plus one slide per selected sample, with growth method and actual product below the existing results and growth-process regions. The CSV/PPTX GET routes continue to export all samples for backward compatibility; selected exports use POST with a JSON `sample_ids` list. Unsaved drafts are not included in exported files.
-- **Auto Backup** — Complete database snapshots include chat and action records. Daily incrementals track attachment additions, changes, and deletions; restoration applies a full baseline and its subsequent incremental chain with a CLI preview and confirmation.
+- **Security & Production Deployment** — Startup rejects blank or example `LOGIN_PASSWORD` values (use a strong private password) and requires an independent `SECRET_KEY` of at least 32 characters not reused with `LOGIN_PASSWORD`, API tokens, or external client secrets; enforces 12-hour `HttpOnly`/`SameSite=Lax` sessions (`SESSION_COOKIE_SECURE` for HTTPS), CSRF protection on browser write endpoints (requires `X-Crystal-Request: 1`, and validates `Sec-Fetch-Site: same-origin` when present), strict raster-only inline attachment previews with `nosniff` and sandboxed CSP, sanitized filenames and redacted server error logs, single-process Waitress production mode (`python app.py --production`) with opt-in `TRUSTED_PROXY` and graceful backup shutdown, and `0700`/`0600` private backup permissions on POSIX. See the [production deployment guide](docs/deployment.md).
+- **Auto Backup** — Complete database snapshots include samples, family journals (versions and images), chat history, and action records. Daily incrementals track attachment additions, changes, and deletions; restoration applies a full baseline and its subsequent incremental chain with a CLI preview and confirmation.
 
 ## Family research journals
 
@@ -71,10 +71,10 @@ Compare a past version with the current text or restore it as a new version. Ren
 
 | Component | Technology |
 |-----------|------------|
-| Backend | Python / Flask / Pillow / python-pptx (PPTX export) |
+| Backend | Python / Flask / Waitress (production WSGI) / Pillow / python-docx / python-pptx |
 | Database | SQLite |
-| Frontend | HTML / CSS / Vanilla JavaScript |
-| AI Vision | OpenAI-compatible APIs (GPT-4o / Gemini) |
+| Frontend | HTML / CSS / Vanilla JavaScript / markdown-it + KaTeX (bundled) |
+| AI & Vision | OpenAI-compatible APIs (GPT-4o / Gemini, etc.) |
 
 ## Quick Start
 
@@ -96,16 +96,21 @@ cp config.py.example config.py
 
 Then edit `config.py`:
 
-Before starting or upgrading, set a private login password and generate SECRET_KEY once with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store it privately in config.py and keep it consistent across restarts. Startup rejects blank or example credentials, reused passwords and signing keys shorter than 32 characters. Rotating the key invalidates existing sessions, pending confirmations and undo links. Never commit config.py.
+Before starting or upgrading, set a private login password and generate `SECRET_KEY` once with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store it privately in `config.py` and keep it consistent across restarts. Startup rejects blank or example credentials, signing keys shorter than 32 characters, or signing keys reused with `LOGIN_PASSWORD`, API tokens, or external client secrets. Rotating `SECRET_KEY` invalidates existing sessions, pending confirmations, and undo links. Never commit `config.py`.
 
 ```python
 LOGIN_PASSWORD = ""                            # Login password
-SECRET_KEY = ""                                # Independent random signing key
-APP_PORT = 5000                                 # Server port
-APP_HOST = "127.0.0.1"
-APP_THREADS = 16
-TRUSTED_PROXY = None                            # Only trust a known reverse proxy
-TIMEZONE_OFFSET_HOURS = 8                       # Timezone offset (e.g. 8 for CST)
+SECRET_KEY = ""                                # Independent random signing key (>= 32 chars)
+APP_PORT = 5000                                # Server port
+APP_HOST = "127.0.0.1"                         # Loopback by default; place behind HTTPS proxy
+APP_THREADS = 16                               # Waitress worker threads in --production mode
+TRUSTED_PROXY = None                           # Set fixed IP only behind a trusted single reverse proxy
+SESSION_COOKIE_SECURE = False                  # Set True on HTTPS deployments
+TIMEZONE_OFFSET_HOURS = 8                      # Timezone offset (e.g. 8 for CST)
+
+READ_ONLY_API_TOKEN = ""                       # Optional external read-only Bearer token
+READ_WRITE_API_TOKEN = ""                      # Optional external read/proposal Bearer token
+
 OPENAI_API_KEY = "sk-your-api-key"              # API Key for EDX recognition and manual translation
 OPENAI_BASE_URL = "https://api.openai.com/v1/"  # Reverse proxy / base URL
 OPENAI_MODEL = "gpt-4o"                         # Model name
@@ -131,38 +136,37 @@ Visit http://127.0.0.1:5000 and log in with your password. Debug mode and automa
 
 ```
 crystal_manager/
-├── app.py              # Flask app & API routes
-├── config.py.example   # Config template (copy to config.py)
-├── models.py           # SQLite database operations
-├── backup.py           # Incremental & full backup & scheduler
-├── restore_backup.py   # CLI tool for backup restoration
-├── migrate_storage.py  # File storage migration tool
-├── molmass_data.py     # Element molar masses data
-├── requirements.txt    # Python deps
+├── app.py                  # Flask app, Waitress --production entrypoint & API routes
+├── models.py               # SQLite schema, migrations & sample queries
+├── ai_chat.py              # Built-in AI assistant, tool calling & proposal verification
+├── chat_history.py         # Shared chat conversations & pinned external review inbox
+├── family_notes.py         # Family research journals, version history & journal images
+├── todo_integration.py     # Microsoft To Do OAuth & task sync
+├── backup.py               # Incremental & full backup & scheduler
+├── restore_backup.py       # CLI tool for backup restoration
+├── migrate_storage.py      # File storage migration tool
+├── molmass_data.py         # Element molar masses data
+├── config.py.example       # Config template (copy to config.py)
+├── requirements.txt        # Runtime Python dependencies
+├── requirements-dev.txt    # Test dependencies (pytest)
 ├── ai_skills/
 │   └── sample-management.md  # Built-in web AI assistant instructions
 ├── skills/
 │   └── crystal-manager/      # Standalone external Agent Skill (Bearer API CLI, limits & examples)
+├── docs/
+│   ├── ai-assistant.md       # AI assistant, external read/write API & review inbox guide
+│   ├── deployment.md         # Production Waitress, reverse proxy, TLS & dependency guide
+│   └── screenshots/          # Demo screenshots
 ├── templates/
-│   ├── index.html      # Main UI
-│   └── login.html      # Login page
+│   ├── index.html            # Main UI
+│   └── login.html            # Login page
 ├── static/
-│   ├── css/style.css   # Light theme stylesheet
-│   └── js/app.js       # Frontend logic
-├── uploads/            # Uploaded files (organized by sample ID)
-│   └── <Sample_ID>/
-│       ├── photos/
-│       ├── edx/
-│       ├── data/
-│       └── others/
-├── backups/            # Incremental backup directory (auto-created)
-│   ├── manifest.json   # Incremental backup manifest
-│   └── <timestamp>/
-│       ├── db.sqlite       # Database snapshot
-│       ├── files/          # Incremental new/modified files
-│       └── backup_info.json
-└── full_backups/       # Full backup directory (auto-created)
-    └── full_<timestamp>.zip  # Complete zip archive (DB + all uploads)
+│   ├── css/                  # style.css, chat.css, journal.css
+│   └── js/                   # app.js, chat.js, journal.js, markdown.js & bundled vendor libs
+├── tests/                    # Backend pytest suite & frontend workflow.test.cjs
+├── uploads/                  # Uploaded files (organized by sample ID + _chat_images/)
+├── backups/                  # Incremental backup directory (auto-created)
+└── full_backups/             # Full backup directory (auto-created)
 ```
 
 ## Calculation Formula
@@ -175,32 +179,52 @@ m_B = m_A × (r_B / r_A) × (M_B / M_A)
 
 ## APIs
 
+Browser write endpoints require an active login session plus `X-Crystal-Request: 1` (same-origin). Endpoints supporting external Bearer tokens are marked below; see [docs/ai-assistant.md](docs/ai-assistant.md) and [skills/crystal-manager/references/api-and-limits.md](skills/crystal-manager/references/api-and-limits.md) for full chat, review inbox, and external API schemas.
+
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/families` | Family names, sample counts and current journal version hashes |
-| GET | `/api/families/<name>` | Current Markdown in `content` and journal metadata. URL-encode the name |
-| GET | `/api/samples?q=xxx` | List & Search samples |
+| GET | `/api/families` | Family names, sample counts and current journal version hashes (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
+| GET | `/api/families/<name>` | Current Markdown in `content` and journal metadata; URL-encode `<name>` (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
+| POST | `/api/families/rename` | Rename or merge a material family (web login only) |
+| POST | `/api/families/parents/rename` | Rename or merge a parent compound within a family (web login only) |
+| GET, PUT, DELETE | `/api/family-note?name=<family>` | Read, save (JSON or multipart with up to 8 new images), or delete a zero-sample journal (`PUT` and `DELETE` require current journal `ETag` in `If-Match`; web login only) |
+| GET | `/api/family-note/history?name=<family>[&id=<version_id>]` | List journal version history; append `&id=<version_id>` with current journal `ETag` in `If-Match` to view a version diff (web login only) |
+| GET | `/api/family-note/images/<image_id>` | Serve an independent journal image (web login only) |
+| GET | `/api/samples` | List & filter samples (`q`, `family`, `parent_compound`, `dopant`, `tag`, `sort`; `READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
 | POST | `/api/samples` | Create new sample |
-| GET | `/api/samples/<id>` | Sample details |
-| PUT | `/api/samples/<id>` | Update sample |
+| GET | `/api/samples/<id>` | Sample details & attachment metadata (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
+| GET | `/api/samples/<id>/attachments/<collection>/<attachment_id>` | Download original sample attachment (`photos`, `edx_images`, `xrd_images`, `data_files`, `other_files`; `READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
+| PUT | `/api/samples/<id>` | Update sample (with `If-Match` version check) |
 | DELETE | `/api/samples/<id>` | Delete sample |
 | POST | `/api/samples/reorder` | Update sample sorting order |
-| GET, POST | `/api/samples/export?lang=zh` | Export all samples (GET) or selected samples (POST `sample_ids`) to language-specific CSV (`lang=zh` or `lang=en`) |
-| GET, POST | `/api/samples/export_pptx?lang=zh` | Export all samples (GET) or selected samples (POST `sample_ids`) to a language-specific PPTX (`lang=zh` or `lang=en`) |
-| GET | `/api/samples/<id>/export_word?lang=zh`| Export sample to language-specific Word (`lang=zh` or `lang=en`) |
+| POST | `/api/proposals` | Submit sample or journal write proposals for operator confirmation (`READ_WRITE_API_TOKEN` only; returns HTTP 202 `pending` + `batch_id` + `review_url`) |
+| GET, POST | `/api/samples/export?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to language-specific CSV (`lang=zh` or `lang=en`) |
+| GET, POST | `/api/samples/export_pptx?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to a language-specific PPTX (`lang=zh` or `lang=en`) |
+| GET | `/api/samples/<id>/export_word?lang=zh` | Export sample to language-specific Word (`.docx`) |
 | POST | `/api/samples/<id>/photos` | Upload photos |
-| POST | `/api/samples/<id>/xrd` | Upload XRD images |
+| POST | `/api/samples/<id>/xrd` | Upload XRD images / files |
 | POST | `/api/samples/<id>/edx` | Upload EDX images |
 | POST | `/api/edx/<id>/recognize` | AI EDX Recognition |
 | POST | `/api/results/translate` | Translate the current result or growth-process draft between Chinese and English (does not save it) |
 | POST | `/api/edx/reorder` | Update EDX images order |
 | POST | `/api/samples/<id>/datafiles` | Upload data files |
-| POST | `/api/samples/<id>/otherfiles`| Upload other files |
+| POST | `/api/samples/<id>/otherfiles` | Upload other files |
 | POST | `/api/calculate_mass` | Calculate element masses |
+
+## Testing
+
+```bash
+# Backend test suite (run from the repository root; uses an isolated temporary database and mocked AI/OAuth services)
+python -m pip install -r requirements-dev.txt
+python -m pytest
+
+# Frontend workflow tests (requires Node.js and jsdom)
+node --test tests/workflow.test.cjs
+```
 
 ## Backup and Restore
 
-Backups include the entire SQLite database with samples, family journals, all versions, conversations, messages and operation card states. Uploaded files are also backed up. Microsoft To Do cloud tasks are outside the local backup scope.
+Backups include the entire SQLite database with samples, family journals (including all versions and embedded journal images), conversations, messages and operation card states. Uploaded files are also backed up. Microsoft To Do cloud tasks are outside the local backup scope. On POSIX systems, newly created upload/backup directories and backup archives/manifests are restricted to `0700`/`0600`.
 
 Startup runs a full backup followed by an incremental backup. The default intervals are 24 hours for incrementals and 7 days for full backups. A full archive contains the database and every upload. Each incremental contains a complete database snapshot, added / modified attachments, deletion records, and links to its full baseline and previous incremental. The first incremental, including after an upgrade from the old format, creates a full baseline if needed.
 
