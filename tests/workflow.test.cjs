@@ -22,6 +22,17 @@ async function openEditor(t) {
     return w;
 }
 
+test('To Do rejects expired sessions and non-HTTPS authorization destinations', async t => {
+    const w = await openEditor(t);
+    w.fetch = async () => ({ok: false, status: 401});
+    await w.handleMsTodo();
+    assert.match(w.document.querySelector('.toast').textContent, /登录已过期/);
+    w.fetch = async url => ({ok: true, json: async () => url === '/api/ms-status'
+        ? {configured: true, connected: false} : {auth_url: 'http://provider.test/login'}});
+    await w.handleMsTodo();
+    assert.match(w.document.querySelector('.toast:last-child').textContent, /To Do 操作失败/);
+});
+
 test('browser writes preserve request headers and stay on origin', async t => {
     const w = await openEditor(t);
     w.fetch = (url, options) => options;

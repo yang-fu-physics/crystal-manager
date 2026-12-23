@@ -98,7 +98,7 @@ const translations = {
             sortByDate: "按时间排序", sortManual: "手动排序", reorderSaved: "排序已保存", reorderFailed: "保存排序失败",
             editOrder: "✏️ 编辑顺序", doneOrder: "✅ 完成排序"
         },
-        msTodo: { reset: "重置异常的 To Do 连接", connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
+        msTodo: { expired: "登录已过期，请重新登录", failed: "Microsoft To Do 操作失败", reset: "重置异常的 To Do 连接", connect: "连接 To Do", connected: "已连接 To Do", disconnect: "断开 To Do", notConfigured: "请先在 config.py 配置 MS_CLIENT_ID", confirmDisconnect: "确定要断开 Microsoft To Do 连接吗？" }
     },
     en: {
         classification: {
@@ -172,7 +172,7 @@ const translations = {
             sortByDate: "Sort by Date", sortManual: "Manual Sort", reorderSaved: "Sort order saved", reorderFailed: "Failed to save sort order",
             editOrder: "✏️ Edit Order", doneOrder: "✅ Done"
         },
-        msTodo: { reset: "Reset invalid To Do connection", connect: "Connect To Do", connected: "Connected", disconnect: "Disconnect To Do", notConfigured: "Please configure MS_CLIENT_ID in config.py", confirmDisconnect: "Disconnect Microsoft To Do?" }
+        msTodo: { expired: "Session expired. Please sign in again.", failed: "Microsoft To Do request failed", reset: "Reset invalid To Do connection", connect: "Connect To Do", connected: "Connected", disconnect: "Disconnect To Do", notConfigured: "Please configure MS_CLIENT_ID in config.py", confirmDisconnect: "Disconnect Microsoft To Do?" }
     }
 };
 
@@ -2739,10 +2739,15 @@ window.exportSamplesPptx = exportSamplesPptx;
 // Microsoft To Do Integration
 // ============================================================
 
+async function getMsStatus() {
+    const resp = await fetch('/api/ms-status');
+    if (!resp.ok) throw new Error(t('msTodo.failed'), {cause: resp.status});
+    return resp.json();
+}
+
 async function checkMsStatus() {
     try {
-        const resp = await fetch('/api/ms-status');
-        const data = await resp.json();
+        const data = await getMsStatus();
         const btn = document.getElementById('msTodoBtn');
         const icon = document.getElementById('msTodoIcon');
         const label = document.getElementById('msTodoLabel');
@@ -2770,30 +2775,27 @@ async function checkMsStatus() {
 
 async function handleMsTodo() {
     try {
-        const resp = await fetch('/api/ms-status');
-        const data = await resp.json();
+        const data = await getMsStatus();
 
         if (!data.configured) {
             showToast(t('msTodo.notConfigured'), 'warning');
             return;
         }
 
-        if (data.connected || data.needs_reset) {
-            // 已连接，提供断开选项
-            if (confirm(t('msTodo.confirmDisconnect'))) {
-                const result = await apiFetch('/api/ms-disconnect', { method: 'POST' });
-                if (!result.ok) throw new Error('Disconnect failed');
-                showToast(t('msTodo.disconnect'), 'info');
-                checkMsStatus();
-            }
-        } else {
-            // 未连接，开始授权
-            const result = await apiFetch('/auth/microsoft', {method: 'POST'});
-            if (!result.ok) throw new Error('Authorization failed');
-            window.location.href = (await result.json()).auth_url;
+        const disconnect = data.connected || data.needs_reset;
+        if (disconnect && !confirm(t('msTodo.confirmDisconnect'))) return;
+        const result = await apiFetch(disconnect ? '/api/ms-disconnect' : '/auth/microsoft', {method: 'POST'});
+        if (!result.ok) throw new Error(t('msTodo.failed'), {cause: result.status});
+        if (disconnect) {
+            showToast(t('msTodo.disconnect'), 'info');
+            await checkMsStatus();
+            return;
         }
+        const url = new URL((await result.json()).auth_url);
+        if (url.protocol !== 'https:') throw new Error(t('msTodo.failed'));
+        window.location.href = url.href;
     } catch (e) {
-        showToast('Microsoft To Do 操作失败', 'error');
+        showToast(t(e.cause === 401 ? 'msTodo.expired' : 'msTodo.failed'), 'error');
     }
 }
 

@@ -225,7 +225,11 @@ def auth_callback():
 @app.route('/api/ms-status', methods=['GET'])
 def ms_status():
     """返回 Microsoft To Do 连接状态"""
-    return jsonify(todo_integration.connection_status())
+    try:
+        return jsonify(todo_integration.connection_status())
+    except todo_integration.TODO_ERRORS as exc:
+        app.logger.warning('Microsoft status unavailable (%s)', type(exc).__name__)
+        return jsonify(error='暂时无法获取 Microsoft To Do 连接状态'), 502
 
 
 @app.route('/api/ms-disconnect', methods=['POST'])

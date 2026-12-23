@@ -125,3 +125,10 @@ def test_oauth_does_not_extend_absolute_session_lifetime(client, monkeypatch):
     with client.session_transaction() as session:
         session['expires_at'] = 1
     assert client.get('/api/samples').status_code == 401
+
+
+def test_ms_status_redacts_provider_errors(client, monkeypatch, caplog):
+    monkeypatch.setattr(todo, 'connection_status', Mock(side_effect=OSError('private-provider-detail')))
+    response = client.get('/api/ms-status')
+    assert response.status_code == 502
+    assert 'private-provider-detail' not in response.get_data(as_text=True) + caplog.text
