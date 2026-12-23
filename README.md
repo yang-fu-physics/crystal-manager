@@ -48,7 +48,7 @@ The assistant searches saved text, reads multiple exact sample IDs for compariso
 - **Global Timezone Configuration** — Independent timezone setting decoupled from server location to ensure consistent time synchronization between frontend and database.
 - **Bilingual & Responsive UI** — Seamless dynamic i18n switching (EN/ZH); deep layout and touch optimizations for mobile and tablet, plus a widescreen fullscreen mode.
 - **Bilingual Results & Growth Process with Manual Translation** — Chinese and English results are stored separately (`results` / `results_en`), and growth processes are stored separately (`growth_process` / `growth_process_en`). Legacy Chinese growth text is preserved during migration; the new English field starts empty and is not batch-translated. The Chinese UI shows the `en to cn` button and the English UI shows `cn to en` for both sections. Translation uses `POST /api/results/translate`, directly reusing the same OpenAI-compatible API, client, and configuration as EDX image recognition. It updates only the current form draft; use manual save by clicking Save/保存, with no auto-save to the database. Copying a sample preserves both growth-process fields while results remain cleared.
-- **Security & Production Deployment** — Startup rejects blank or example `LOGIN_PASSWORD` values (use a strong private password) and requires an independent `SECRET_KEY` of at least 32 characters not reused with `LOGIN_PASSWORD`, API tokens, or external client secrets; enforces 12-hour `HttpOnly`/`SameSite=Lax` sessions (`SESSION_COOKIE_SECURE` for HTTPS), CSRF protection (`X-Crystal-Request` + `Sec-Fetch-Site`) on browser write endpoints, strict raster-only inline attachment previews with `nosniff` and sandboxed CSP, sanitized filenames and redacted server error logs, single-process Waitress production mode (`python app.py --production`) with opt-in `TRUSTED_PROXY` and graceful backup shutdown, and `0700`/`0600` private backup permissions on POSIX. See the [production deployment guide](docs/deployment.md).
+- **Security & Production Deployment** — Startup rejects blank or example `LOGIN_PASSWORD` values (use a strong private password) and requires an independent `SECRET_KEY` of at least 32 characters not reused with `LOGIN_PASSWORD`, API tokens, or external client secrets; enforces 12-hour `HttpOnly`/`SameSite=Lax` sessions (`SESSION_COOKIE_SECURE` for HTTPS), CSRF protection on browser write endpoints (requires `X-Crystal-Request: 1`, and validates `Sec-Fetch-Site: same-origin` when present), strict raster-only inline attachment previews with `nosniff` and sandboxed CSP, sanitized filenames and redacted server error logs, single-process Waitress production mode (`python app.py --production`) with opt-in `TRUSTED_PROXY` and graceful backup shutdown, and `0700`/`0600` private backup permissions on POSIX. See the [production deployment guide](docs/deployment.md).
 - **Auto Backup** — Complete database snapshots include samples, family journals (versions and images), chat history, and action records. Daily incrementals track attachment additions, changes, and deletions; restoration applies a full baseline and its subsequent incremental chain with a CLI preview and confirmation.
 
 ## Family research journals
@@ -183,21 +183,21 @@ Browser write endpoints require an active login session plus `X-Crystal-Request:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/families` | Family names, sample counts and current journal version hashes (external read/write token allowed) |
-| GET | `/api/families/<name>` | Current Markdown in `content` and journal metadata; URL-encode `<name>` (external read/write token allowed) |
+| GET | `/api/families` | Family names, sample counts and current journal version hashes (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
+| GET | `/api/families/<name>` | Current Markdown in `content` and journal metadata; URL-encode `<name>` (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
 | POST | `/api/families/rename` | Rename or merge a material family (web login only) |
 | POST | `/api/families/parents/rename` | Rename or merge a parent compound within a family (web login only) |
 | GET, PUT, DELETE | `/api/family-note?name=<family>` | Read, save (JSON or multipart with up to 8 new images), or delete a zero-sample journal (`PUT` and `DELETE` require current journal `ETag` in `If-Match`; web login only) |
 | GET | `/api/family-note/history?name=<family>[&id=<version_id>]` | List journal version history; append `&id=<version_id>` with current journal `ETag` in `If-Match` to view a version diff (web login only) |
 | GET | `/api/family-note/images/<image_id>` | Serve an independent journal image (web login only) |
-| GET | `/api/samples` | List & filter samples (`q`, `family`, `parent_compound`, `dopant`, `tag`, `sort`; external read/write token allowed) |
+| GET | `/api/samples` | List & filter samples (`q`, `family`, `parent_compound`, `dopant`, `tag`, `sort`; `READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
 | POST | `/api/samples` | Create new sample |
-| GET | `/api/samples/<id>` | Sample details & attachment metadata (external read/write token allowed) |
-| GET | `/api/samples/<id>/attachments/<collection>/<attachment_id>` | Download original sample attachment (`photos`, `edx_images`, `xrd_images`, `data_files`, `other_files`; external read/write token allowed) |
+| GET | `/api/samples/<id>` | Sample details & attachment metadata (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
+| GET | `/api/samples/<id>/attachments/<collection>/<attachment_id>` | Download original sample attachment (`photos`, `edx_images`, `xrd_images`, `data_files`, `other_files`; `READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
 | PUT | `/api/samples/<id>` | Update sample (with `If-Match` version check) |
 | DELETE | `/api/samples/<id>` | Delete sample |
 | POST | `/api/samples/reorder` | Update sample sorting order |
-| POST | `/api/proposals` | Submit operator-confirmed sample or journal write proposals (`READ_WRITE_API_TOKEN` only; returns HTTP 202 + `batch_id` + `review_url`) |
+| POST | `/api/proposals` | Submit sample or journal write proposals for operator confirmation (`READ_WRITE_API_TOKEN` only; returns HTTP 202 `pending` + `batch_id` + `review_url`) |
 | GET, POST | `/api/samples/export?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to language-specific CSV (`lang=zh` or `lang=en`) |
 | GET, POST | `/api/samples/export_pptx?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to a language-specific PPTX (`lang=zh` or `lang=en`) |
 | GET | `/api/samples/<id>/export_word?lang=zh` | Export sample to language-specific Word (`.docx`) |

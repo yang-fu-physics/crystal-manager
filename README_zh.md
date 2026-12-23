@@ -48,7 +48,7 @@
 - **系统级时区配置** — 独立于部署服务器所在地的时区设置，确保前端展示与后端数据库时间无缝一致
 - **双语与响应式设计** — 支持中英文 (i18n) 动态无缝切换；为手机、平板深度优化的独立排版结构和交互体验；提供全屏的宽屏浏览模式
 - **双语结果、生长流程与手动翻译** — 中文和英文结果分别保存到 `results` / `results_en`，中文和英文生长流程分别保存到 `growth_process` / `growth_process_en`。迁移时保留旧中文生长流程，新英文字段初始为空，不会批量翻译。中文界面两个区均显示 `en to cn` 按钮，英文界面均显示 `cn to en`。翻译通过 `POST /api/results/translate` 完成，直接复用 EDX 图片识别使用的同一个 OpenAI-compatible API、client 和配置。翻译只更新当前表单草稿，必须手动点击 Save/保存（manual save）才会写入数据库，不会自动保存（no auto-save）。复制样品时保留中英文两个生长流程字段，但结果字段仍按现有逻辑清空。
-- **安全与生产部署** — 启动时拒绝空值或示例值 `LOGIN_PASSWORD`（部署建议使用高强度专用密码），并强制校验至少 32 字符且不与密码、API 令牌或外部客户端密钥复用的独立 `SECRET_KEY`；12 小时 `HttpOnly`/`SameSite=Lax` 登录会话（HTTPS 可开启 `SESSION_COOKIE_SECURE`）；网页写请求强制 `X-Crystal-Request` 与 `Sec-Fetch-Site` 防护；附件仅允许安全栅格图内联预览并附带 `nosniff` 与沙箱 CSP，下载文件名清洗且服务端异常日志脱敏；提供单进程 Waitress 生产模式（`python app.py --production`）、显式 `TRUSTED_PROXY` 配置、停机等待在途备份完成，以及 POSIX 下 `0700`/`0600` 备份与上传目录权限。详见[生产部署与备份说明](docs/deployment.md)。
+- **安全与生产部署** — 启动时拒绝空值或示例值 `LOGIN_PASSWORD`（部署建议使用高强度专用密码），并强制校验至少 32 字符且不与密码、API 令牌或外部客户端密钥复用的独立 `SECRET_KEY`；12 小时 `HttpOnly`/`SameSite=Lax` 登录会话（HTTPS 可开启 `SESSION_COOKIE_SECURE`）；网页写请求强制携带 `X-Crystal-Request: 1`，并在提供 `Sec-Fetch-Site` 时要求其值为 `same-origin`；附件仅允许安全栅格图内联预览并附带 `nosniff` 与沙箱 CSP，下载文件名清洗且服务端异常日志脱敏；提供单进程 Waitress 生产模式（`python app.py --production`）、显式 `TRUSTED_PROXY` 配置、停机等待在途备份完成，以及 POSIX 下 `0700`/`0600` 备份与上传目录权限。详见[生产部署与备份说明](docs/deployment.md)。
 - **自动备份** — 整库快照涵盖样品、体系研究记录（含全部版本与独立插图）、聊天记录及操作卡片状态；每日增量记录附件新增、修改和删除，恢复使用完整基线及后续增量链并配套命令行预览与确认。
 
 ## 体系研究记录
