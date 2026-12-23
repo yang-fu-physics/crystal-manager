@@ -80,10 +80,10 @@ Compare a past version with the current text or restore it as a new version. Ren
 
 ### 1. Install Dependencies
 
-Python 3.11+ is recommended for new deployments (see [deployment and backups](docs/deployment.md) for lockfile generation and Pillow / OpenAI SDK upgrade checks):
+Crystal Manager requires **Python 3.11 or later** and **Pillow 13.0.0 or later**. If upgrading from Python 3.10 or earlier, [create a new virtual environment before switching the service](docs/deployment.md#english).
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Create Configuration
@@ -215,7 +215,7 @@ Browser write endpoints require an active login session plus `X-Crystal-Request:
 
 ```bash
 # Backend test suite (run from the repository root; uses an isolated temporary database and mocked AI/OAuth services)
-pip install -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
 python -m pytest
 
 # Frontend workflow tests (requires Node.js and jsdom)

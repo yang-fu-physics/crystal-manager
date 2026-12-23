@@ -80,10 +80,10 @@
 
 ### 1. 安装依赖
 
-新部署建议使用 Python 3.11 或更高版本（锁文件与 Pillow / OpenAI SDK 升级注意事项见[部署与备份说明](docs/deployment.md)）：
+Crystal Manager 要求 **Python 3.11 及以上**和 **Pillow 13.0.0 及以上**。如果旧版使用 Python 3.10 或更早版本，请先[新建虚拟环境并验证，再切换服务](docs/deployment.md#升级现有服务)。
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. 创建配置文件
@@ -216,7 +216,7 @@ m_B = m_A × (r_B / r_A) × (M_B / M_A)
 
 ```bash
 # 后端自动化测试（在仓库根目录运行；使用隔离临时数据库与模拟 AI/OAuth 服务）
-pip install -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
 python -m pytest
 
 # 前端工作流测试（需 Node.js 与 jsdom）

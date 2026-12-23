@@ -2,6 +2,8 @@
 
 ## 升级现有服务
 
+服务端要求 **Python 3.11 及以上**和 **Pillow 13.0.0 及以上**。切换前用服务实际使用的解释器运行 `python --version`。如果版本过低，请用 Python 3.11 或更新版本新建虚拟环境，重新安装依赖并用数据副本验证。切换时将启动命令指向新环境的 Python。
+
 1. 先在隔离目录用副本做恢复演练。停止旧进程，再在专用虚拟环境安装更新后的 `requirements.txt`。不要同时启动两份服务。
 2. 默认监听 `127.0.0.1`。同机 HTTPS 反代可以沿用默认值。局域网直连需要在私有 `config.py` 中将 `APP_HOST` 设置为指定内网接口地址，并限制防火墙来源。不要把应用端口直接暴露到公网。
 3. 使用 `python app.py --production` 启动单个 Waitress 进程。该入口先初始化数据库并启动一个定时备份线程。单独导入 `app:app` 不会执行这两步。`python app.py` 仅供本地开发。
@@ -14,10 +16,12 @@
 - 完整 ZIP 和增量目录含实验数据、附件和聊天历史，归档本身未加密。使用加密存储与独立密钥管理，保留可信的异地副本。按保留策略清理完整恢复链，定期演练恢复并核对附件、会话和研究记录版本。
 - 在与生产相同的平台和 Python 版本上，用独立工具环境运行 `pip-compile --generate-hashes -o requirements.lock requirements.txt`。审查并归档锁文件，在干净的部署环境运行 `python -m pip install --require-hashes -r requirements.lock` 和 `python -m pip check`。更新依赖时重新生成锁文件并回归测试。随包前端库需另行核对版本。
 - Dependabot 每周检查 pip 清单。[版本更新策略](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#versioning-strategy)保留已允许新版的范围。新环境仍可能安装允许范围内的新主版本。安全告警需要在 GitHub 仓库设置中单独启用，按实际部署的锁文件核对公告。
-- 图片预览和 AI 读图会解码 TIFF。新部署建议使用 Python 3.11 或更新版本，并在锁文件中核实 Pillow 至少为 13.0.0，以包含 [TIFF 解码修复](https://github.com/advisories/GHSA-462x-pgg6-55fp)。[Python 3.10 无法安装 Pillow 13](https://pillow.readthedocs.io/en/stable/installation/python-support.html)，旧环境应先在独立虚拟环境验证 Python 升级，迁移前避免处理不可信 TIFF。
+- 图片预览和 AI 读图会解码 TIFF。Pillow 13.0.0 包含 [TIFF 解码修复](https://github.com/advisories/GHSA-462x-pgg6-55fp)，[不再支持 Python 3.10](https://pillow.readthedocs.io/en/stable/installation/python-support.html)。升级时重新生成旧锁文件，迁移前避免处理不可信 TIFF。
 - 升级到 OpenAI SDK 3.x 时，按 [HTTPX2 迁移说明](https://github.com/openai/openai-python/blob/main/httpx2.md)核对操作系统的 CA 证书和反代连接，再验证流式聊天和识别。项目仍直接使用 `httpx`。
 
 ## English
+
+The server requires **Python 3.11 or later** and **Pillow 13.0.0 or later**. Run `python --version` with the service interpreter before upgrading. If it is too old, create a new virtual environment with Python 3.11 or later, reinstall dependencies and test with a copy of the data. Point the service command to the new interpreter when switching over.
 
 Stop the old service after a rehearsal with a copy of the data. Install the updated requirements in an isolated environment. Run one `python app.py --production` process to initialize SQLite, start one backup scheduler and serve via Waitress. Importing `app:app` alone skips initialization and scheduling. Use `python app.py` only for local development.
 
@@ -27,7 +31,7 @@ Run as a dedicated user with `umask 077` or equivalent ACLs. Review existing per
 
 Use pip-tools on a matching build platform to create and archive a reviewed lock file with hashes using the commands above. Verify installation with pip check and regression tests. Review the bundled frontend libraries separately. Weekly [Dependabot version updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#versioning-strategy) preserve ranges that already allow the release. Fresh installs can still select a new major version. Enable security alerts separately in GitHub and check advisories against the deployed lock file.
 
-Previews and AI image processing decode TIFF files. For new deployments use Python 3.11 or later and verify that the lock file includes Pillow 13.0.0 or later for the [TIFF decoder fix](https://github.com/advisories/GHSA-462x-pgg6-55fp). [Pillow 13 does not support Python 3.10](https://pillow.readthedocs.io/en/stable/installation/python-support.html). Test the Python upgrade in a separate environment and avoid untrusted TIFF files until migration.
+Previews and AI image processing decode TIFF files. Pillow 13.0.0 includes the [TIFF decoder fix](https://github.com/advisories/GHSA-462x-pgg6-55fp) and [drops Python 3.10 support](https://pillow.readthedocs.io/en/stable/installation/python-support.html). Regenerate any existing lock file when upgrading and avoid untrusted TIFF files until migration.
 
 When moving to OpenAI SDK 3.x, check system CA certificates and proxy connections against the [HTTPX2 migration guide](https://github.com/openai/openai-python/blob/main/httpx2.md). Verify chat streaming and image recognition. The application still imports `httpx` directly.
 
