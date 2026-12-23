@@ -5,9 +5,12 @@ import os
 import sys
 import uuid
 import base64
+import httpx
+import traceback
 import json
 import time
 import csv
+import re
 from pathlib import Path
 from io import BytesIO, StringIO
 from datetime import datetime
@@ -19,7 +22,8 @@ from flask import Flask, Response, g, request, jsonify, render_template, send_fr
 from werkzeug.exceptions import BadRequest, Conflict, HTTPException
 from functools import wraps
 from PIL import Image
-import docx
+import struct
+from docx.image import exceptions as docx_image_errors
 from docx.shared import Inches, Pt
 
 # 当前目录加入 sys.path
@@ -63,6 +67,19 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S',
 )
 
+# httpx INFO logs contain upstream URLs.
+logging.getLogger('httpx').setLevel(logging.WARNING)
+
+
+def _log_failure(exc):
+    frames = traceback.extract_tb(exc.__traceback__, limit=-1)
+    frame = frames[0] if frames else None
+    app.logger.error('Request failed id=%s endpoint=%s type=%s at=%s:%s:%s',
+                     uuid.uuid4().hex, request.endpoint, type(exc).__name__,
+                     Path(frame.filename).name if frame else 'unknown', frame.name if frame else 'unknown',
+                     frame.lineno if frame else 0)
+
+
 @app.errorhandler(Exception)
 def handle_exception(e):
     # pass through HTTP errors
@@ -72,9 +89,9 @@ def handle_exception(e):
             return jsonify(error=e.description), e.code
         return e
     # now you're handling non-HTTP exceptions only
-    app.logger.error(f"Unhandled Exception: {e}", exc_info=True)
+    _log_failure(e)
     if request.path.startswith('/api/'):
-        return jsonify(error="服务器内部错误: " + str(e)), 500
+        return jsonify(error="服务器内部错误"), 500
     return "服务器内部错误", 500
 
 # ============================================================
@@ -309,8 +326,8 @@ def sync_todo():
         completed = todo_integration.sync_growing_tasks(models)
         return jsonify({'success': True, 'completed_samples': completed})
     except Exception as e:
-        app.logger.error(f"Sync todo failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        app.logger.error("To Do sync failed (%s)", type(e).__name__)
+        return jsonify(success=False, error='同步失败'), 500
 
 
 @app.route('/api/samples/reorder', methods=['POST'])
@@ -378,6 +395,37 @@ def get_sample(sample_id):
     return response
 
 
+def _download_name(value):
+    name = re.sub(r'[\x00-\x1f\x7f]', '', value.replace('\\', '/').split('/')[-1]).strip()
+    return name if name not in ('', '.', '..') else 'download'
+
+
+def _attachment_path(stored):
+    try:
+        root = Path(config.UPLOAD_FOLDER).resolve()
+        path = Path(stored).resolve()
+        if not path.is_relative_to(root):
+            # Migrated records may still name the previous installation (including Windows paths).
+            _, marker, suffix = stored.replace('\\', '/').rpartition('/uploads/')
+            if not marker or path.exists() or '..' in Path(suffix).parts:
+                return None
+            path = (root / suffix).resolve()
+        if (not path.is_relative_to(root) or not path.is_file()
+                or path.relative_to(root).parts[0].casefold() == '_chat_images'):
+            return None
+        return path
+    except (OSError, ValueError) as exc:
+        app.logger.warning('Attachment path unavailable (%s)', type(exc).__name__)
+        return None
+
+
+def _protected_file(response):
+    response.cache_control.no_store = True
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    return response
+
+
 @app.get('/api/samples/<sample_id>/attachments/<collection>/<int:attachment_id>')
 def download_sample_attachment(sample_id, collection, attachment_id):
     if collection not in SAMPLE_ATTACHMENT_COLLECTIONS:
@@ -389,18 +437,17 @@ def download_sample_attachment(sample_id, collection, attachment_id):
     if attachment is None:
         return jsonify(error='该样品下不存在指定附件'), 404
 
-    uploads = Path(config.UPLOAD_FOLDER).resolve()
     try:
-        relative = Path(attachment['filepath']).resolve().relative_to(uploads)
-        if not relative.parts or relative.parts[0].casefold() == '_chat_images':
+        uploads = Path(config.UPLOAD_FOLDER).resolve()
+        path = _attachment_path(attachment['filepath'])
+        if path is None:
             return jsonify(error='样品附件不可用'), 404
-        filename = attachment['filename'].replace('\\', '/').rsplit('/', 1)[-1]
-        response = send_from_directory(uploads, relative.as_posix(), as_attachment=True, download_name=filename)
+        response = send_from_directory(uploads, path.relative_to(uploads).as_posix(), as_attachment=True,
+                                       mimetype='application/octet-stream',
+                                       download_name=_download_name(attachment['filename']))
     except (OSError, ValueError):
         return jsonify(error='样品附件不可用'), 404
-    response.cache_control.no_store = True
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    return response
+    return _protected_file(response)
 
 
 @app.route('/api/samples/<sample_id>', methods=['PUT'])
@@ -574,6 +621,9 @@ def stream_sample_chat(data, conversation, images):
                 yield json.dumps(event, ensure_ascii=False) + '\n'
     except HTTPException as exc:
         yield json.dumps({'type': 'error', 'error': exc.description}, ensure_ascii=False) + '\n'
+    except Exception as exc:
+        _log_failure(exc)
+        yield json.dumps({'type': 'error', 'error': '服务器内部错误'}, ensure_ascii=False) + '\n'
 
 
 def save_chat_turn(conversation, content, result, images):
@@ -598,10 +648,11 @@ def save_chat_turn(conversation, content, result, images):
 @app.route('/api/chat/images/<image_id>', methods=['GET'])
 def chat_image(image_id):
     image = chat_history.get_image(image_id)
-    path = chat_history.image_path(image['id'])
-    response = send_from_directory(str(path.parent), path.name, mimetype='image/jpeg', max_age=0)
-    response.cache_control.no_store = True
-    return response
+    root = Path(config.UPLOAD_FOLDER).resolve() / '_chat_images'
+    path = chat_history.image_path(image['id']).resolve()
+    if path.parent != root:
+        return jsonify(error='图片不可用'), 404
+    return _protected_file(send_from_directory(root, path.name, mimetype='image/jpeg', max_age=0))
 
 
 @app.route('/api/chat/cancel', methods=['POST'])
@@ -802,13 +853,14 @@ def upload_photo(sample_id):
     uploaded = []
     for file in files:
         if file.filename:
-            ext = os.path.splitext(file.filename)[1]
+            filename = _download_name(file.filename)
+            ext = os.path.splitext(filename)[1]
             safe_name = f"{uuid.uuid4().hex}{ext}"
-            filepath = os.path.join(folder, safe_name)
+            filepath = os.path.abspath(os.path.join(folder, safe_name))
             file.save(filepath)
-            photo_id = models.add_photo(sample_id, file.filename, filepath)
+            photo_id = models.add_photo(sample_id, filename, filepath)
             _create_thumbnail(filepath)
-            uploaded.append({'id': photo_id, 'filename': file.filename, 'filepath': filepath})
+            uploaded.append({'id': photo_id, 'filename': filename, 'filepath': filepath})
 
     return jsonify(uploaded), 201
 
@@ -837,13 +889,14 @@ def upload_edx(sample_id):
     uploaded = []
     for file in files:
         if file.filename:
-            ext = os.path.splitext(file.filename)[1]
+            filename = _download_name(file.filename)
+            ext = os.path.splitext(filename)[1]
             safe_name = f"{uuid.uuid4().hex}{ext}"
-            filepath = os.path.join(folder, safe_name)
+            filepath = os.path.abspath(os.path.join(folder, safe_name))
             file.save(filepath)
-            edx_id = models.add_edx_image(sample_id, file.filename, filepath)
+            edx_id = models.add_edx_image(sample_id, filename, filepath)
             _create_thumbnail(filepath)
-            uploaded.append({'id': edx_id, 'filename': file.filename, 'filepath': filepath})
+            uploaded.append({'id': edx_id, 'filename': filename, 'filepath': filepath})
 
     return jsonify(uploaded), 201
 
@@ -851,31 +904,26 @@ def upload_edx(sample_id):
 @app.route('/api/edx/<int:edx_id>/recognize', methods=['POST'])
 def recognize_edx(edx_id):
     """调用 GPT Vision API 识别 EDX 谱图"""
-    from openai import OpenAI
+    from openai import OpenAI, OpenAIError
 
-    app.logger.info("=" * 50)
-    app.logger.info(f"[EDX 识别] 开始处理 edx_id={edx_id}")
+    request_id = uuid.uuid4().hex
 
     conn = models.get_db()
     row = conn.execute("SELECT * FROM edx_images WHERE id = ?", (edx_id,)).fetchone()
     conn.close()
 
     if not row:
-        app.logger.error(f"[EDX 识别] edx_id={edx_id} 不存在于数据库")
         return jsonify({'error': 'EDX 图片不存在'}), 404
 
-    filepath = row['filepath']
-    app.logger.info(f"[EDX 识别] 文件路径: {filepath}")
+    filepath = _attachment_path(row['filepath'])
 
-    if not os.path.exists(filepath):
-        app.logger.error(f"[EDX 识别] 文件不存在: {filepath}")
+    if filepath is None:
         return jsonify({'error': '文件不存在'}), 404
 
     # 读取图片并 base64 编码
     with open(filepath, 'rb') as f:
         raw_bytes = f.read()
         image_data = base64.b64encode(raw_bytes).decode('utf-8')
-    app.logger.info(f"[EDX 识别] 图片已读取, 大小: {len(raw_bytes)} bytes, base64 长度: {len(image_data)}")
 
     ext = os.path.splitext(filepath)[1].lower()
     mime_map = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -883,7 +931,6 @@ def recognize_edx(edx_id):
     mime = mime_map.get(ext, 'image/png')
 
     try:
-        app.logger.info(f"[EDX 识别] 调用 AI API: model={config.OPENAI_MODEL}, base_url={config.OPENAI_BASE_URL}")
         t0 = time.time()
 
         client = OpenAI(api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL)
@@ -934,10 +981,14 @@ def recognize_edx(edx_id):
         )
 
         elapsed = time.time() - t0
-        app.logger.info(f"[EDX 识别] AI API 响应完成, 耗时: {elapsed:.1f}s")
+        app.logger.info("[EDX] request=%s elapsed=%.1fs", request_id, elapsed)
 
-        result_text = response.choices[0].message.content.strip()
-        app.logger.info(f"[EDX 识别] AI 原始返回:\n{result_text}")
+        message = response.choices[0].message if response.choices else None
+        content = message.content if message else None
+        if not isinstance(content, str) or not content.strip():
+            app.logger.warning("[EDX] Empty response request=%s", request_id)
+            return jsonify(error='识别服务未返回内容'), 502
+        result_text = content.strip()
 
         # 尝试解析 JSON
         # 去除可能的 markdown 包裹
@@ -945,43 +996,21 @@ def recognize_edx(edx_id):
             lines = result_text.split('\n')
             result_text = '\n'.join(lines[1:-1] if lines[-1].strip() == '```' else lines[1:])
             result_text = result_text.strip()
-            app.logger.info(f"[EDX 识别] 去除 markdown 包裹后:\n{result_text}")
 
         recognized_data = json.loads(result_text)
-
-        # 兼容新旧格式的日志输出
-        if isinstance(recognized_data, dict) and 'elements' in recognized_data:
-            elements = recognized_data.get('elements', [])
-            spectra = recognized_data.get('spectra', [])
-            average = recognized_data.get('average', {})
-            result_type = recognized_data.get('result_type', 'atomic_percent')
-            app.logger.info(f"[EDX 识别] ✅ 解析成功 (INCA 表格格式)")
-            app.logger.info(f"  元素: {elements}")
-            app.logger.info(f"  结果类型: {result_type}")
-            for sp in spectra:
-                app.logger.info(f"  {sp.get('label', '?')}: {sp.get('values', [])}")
-            if average:
-                app.logger.info(f"  {average.get('label', 'Average')}: {average.get('values', [])}")
-        else:
-            # 旧格式兼容
-            app.logger.info(f"[EDX 识别] ✅ 解析成功, 识别到 {len(recognized_data)} 个元素:")
-            for item in recognized_data:
-                app.logger.info(f"  - {item.get('element', '?')}: wt%={item.get('weight_percent', '?')}, at%={item.get('atomic_percent', '?')}")
+        if (not isinstance(recognized_data, dict) or not isinstance(recognized_data.get('elements'), list)
+                or not recognized_data['elements'] or not isinstance(recognized_data.get('spectra'), list)):
+            return jsonify(error='识别结果缺少元素'), 422
 
         models.update_edx_recognized_data(edx_id, recognized_data)
-        app.logger.info(f"[EDX 识别] 数据已保存到数据库")
-        app.logger.info("=" * 50)
         return jsonify({'recognized_data': recognized_data})
 
     except json.JSONDecodeError:
-        # GPT 返回的不是有效 JSON，原样返回让前端处理
-        app.logger.error(f"[EDX 识别] ❌ JSON 解析失败, AI 返回内容:\n{result_text}")
-        models.update_edx_recognized_data(edx_id, None)
-        return jsonify({'error': '识别结果格式异常', 'raw': result_text}), 422
-    except Exception as e:
-        app.logger.error(f"[EDX 识别] ❌ API 调用失败: {e}", exc_info=True)
-        models.update_edx_recognized_data(edx_id, None)
-        return jsonify({'error': f'GPT API 调用失败: {str(e)}'}), 500
+        app.logger.warning("[EDX] Invalid response format request=%s", request_id)
+        return jsonify(error='识别结果格式异常'), 422
+    except (OpenAIError, httpx.TransportError) as exc:
+        app.logger.error("[EDX] Upstream failure request=%s type=%s", request_id, type(exc).__name__)
+        return jsonify(error='识别服务暂时不可用'), 502
 
 
 @app.route('/api/edx/<int:edx_id>', methods=['DELETE'])
@@ -1023,13 +1052,14 @@ def upload_xrd(sample_id):
     uploaded = []
     for file in files:
         if file.filename:
-            ext = os.path.splitext(file.filename)[1]
+            filename = _download_name(file.filename)
+            ext = os.path.splitext(filename)[1]
             safe_name = f"{uuid.uuid4().hex}{ext}"
-            filepath = os.path.join(folder, safe_name)
+            filepath = os.path.abspath(os.path.join(folder, safe_name))
             file.save(filepath)
-            xrd_id = models.add_xrd_image(sample_id, file.filename, filepath)
+            xrd_id = models.add_xrd_image(sample_id, filename, filepath)
             _create_thumbnail(filepath)
-            uploaded.append({'id': xrd_id, 'filename': file.filename, 'filepath': filepath})
+            uploaded.append({'id': xrd_id, 'filename': filename, 'filepath': filepath})
 
     return jsonify(uploaded), 201
 
@@ -1058,12 +1088,13 @@ def upload_data_file(sample_id):
     uploaded = []
     for file in files:
         if file.filename:
-            ext = os.path.splitext(file.filename)[1]
+            filename = _download_name(file.filename)
+            ext = os.path.splitext(filename)[1]
             safe_name = f"{uuid.uuid4().hex}{ext}"
-            filepath = os.path.join(folder, safe_name)
+            filepath = os.path.abspath(os.path.join(folder, safe_name))
             file.save(filepath)
-            file_id = models.add_data_file(sample_id, file.filename, filepath)
-            uploaded.append({'id': file_id, 'filename': file.filename, 'filepath': filepath})
+            file_id = models.add_data_file(sample_id, filename, filepath)
+            uploaded.append({'id': file_id, 'filename': filename, 'filepath': filepath})
 
     return jsonify(uploaded), 201
 
@@ -1092,12 +1123,13 @@ def upload_other_file(sample_id):
     uploaded = []
     for file in files:
         if file.filename:
-            ext = os.path.splitext(file.filename)[1]
+            filename = _download_name(file.filename)
+            ext = os.path.splitext(filename)[1]
             safe_name = f"{uuid.uuid4().hex}{ext}"
-            filepath = os.path.join(folder, safe_name)
+            filepath = os.path.abspath(os.path.join(folder, safe_name))
             file.save(filepath)
-            file_id = models.add_other_file(sample_id, file.filename, filepath)
-            uploaded.append({'id': file_id, 'filename': file.filename, 'filepath': filepath})
+            file_id = models.add_other_file(sample_id, filename, filepath)
+            uploaded.append({'id': file_id, 'filename': filename, 'filepath': filepath})
 
     return jsonify(uploaded), 201
 
@@ -1268,6 +1300,20 @@ def _get_requested_export_samples(lang):
     return [sample for sample in all_samples if sample.get('id') in selected_ids], None
 
 
+def _csv_text(value):
+    """保留有符号数值，将可能被表格软件解释为公式的内容标为文本。"""
+    if not isinstance(value, str):
+        return value
+    if value.startswith(('\t', '\r', '\n', '\ufeff')):
+        return "'" + value
+    stripped = value.lstrip()
+    if re.fullmatch(r'[+-](?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?', stripped):
+        return value
+    if stripped.startswith(('=', '+', '-', '@', '＝', '＋', '－', '＠')):
+        return "'" + value
+    return value
+
+
 @app.route('/api/samples/export', methods=['GET', 'POST'])
 def export_samples():
     """导出所有样品为 CSV 格式"""
@@ -1289,7 +1335,7 @@ def export_samples():
     # 写入数据
     for sample in samples:
         result_key = 'results_en' if lang == 'en' else 'results'
-        writer.writerow([
+        writer.writerow(_csv_text(value) for value in (
             sample.get('id', ''),
             sample.get('target_product', ''),
             _format_export_status(sample.get('is_successful', 2), lang),
@@ -1298,7 +1344,7 @@ def export_samples():
             sample['growth_method'],
             sample['actual_product'],
             *_classification_fields(sample, lang).values(),
-        ])
+        ))
 
     # 生成响应
     output.seek(0)
@@ -1308,7 +1354,7 @@ def export_samples():
         as_attachment=True,
         download_name=f'samples_export_{config.get_local_now().strftime("%Y%m%d_%H%M%S")}.csv'
     )
-    return response
+    return _protected_file(response)
 
 
 @app.route('/api/samples/export_pptx', methods=['GET', 'POST'])
@@ -1484,12 +1530,12 @@ def export_samples_pptx():
     output = BytesIO()
     presentation.save(output)
     output.seek(0)
-    return send_file(
+    return _protected_file(send_file(
         output,
         mimetype='application/vnd.openxmlformats-officedocument.presentationml.presentation',
         as_attachment=True,
         download_name=f'samples_export_{lang}_{config.get_local_now().strftime("%Y%m%d_%H%M%S")}.pptx',
-    )
+    ))
 
 
 @app.route('/api/samples/<sample_id>/export_word', methods=['GET'])
@@ -1609,25 +1655,34 @@ def export_sample_word(sample_id):
         doc.add_paragraph(sample.get('notes', ''))
         
     # 图片和图表辅助函数
+    def add_picture(img, show_filename=False, center=False):
+        path = _attachment_path(img['filepath'])
+        if path is None:
+            app.logger.warning('Word image outside uploads or missing')
+            return
+        if path.suffix.lower() not in ('.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff'):
+            return
+        if show_filename:
+            doc.add_paragraph(img.get('filename', '')).alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
+        try:
+            doc.add_picture(str(path), width=Inches(5.0))
+        except (OSError, ValueError, IndexError, KeyError, ZeroDivisionError, struct.error,
+                docx_image_errors.UnrecognizedImageError, docx_image_errors.UnexpectedEndOfFileError,
+                docx_image_errors.InvalidImageStreamError) as exc:
+            app.logger.warning('Word image unavailable (%s)', type(exc).__name__)
+            doc.add_paragraph('[图片加载失败]' if lang == 'zh' else '[Image load failed]')
+            return
+        if center:
+            doc.paragraphs[-1].alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
+            doc.add_paragraph()
+
     def add_image_section(section_title, images, show_filename=True):
-        if not images: return
+        if not images:
+            return
         doc.add_heading(section_title, level=1)
         for img in images:
-            filepath = img.get('filepath')
-            if filepath and os.path.exists(filepath):
-                ext = os.path.splitext(filepath)[1].lower()
-                if ext in ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff']:
-                    try:
-                        if show_filename:
-                            p = doc.add_paragraph(img.get('filename', ''))
-                            p.alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
-                        doc.add_picture(filepath, width=Inches(5.0))
-                        doc.paragraphs[-1].alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
-                        doc.add_paragraph() # 添加空行，防止下一张图的名字与这张图混淆
-                    except Exception as e:
-                        err_msg = '图片加载失败' if lang == 'zh' else 'Image load failed'
-                        doc.add_paragraph(f"[{err_msg}: {str(e)}]")
-                        
+            add_picture(img, show_filename, center=True)
+
     # 照片
     photos_title = '5. 样品照片' if lang == 'zh' else '5. Photos'
     add_image_section(photos_title, sample.get('photos', []), show_filename=False)
@@ -1646,16 +1701,8 @@ def export_sample_word(sample_id):
             has_table = r_data and isinstance(r_data, dict) and 'elements' in r_data
             
             if not has_table:
-                filepath = img.get('filepath')
-                if filepath and os.path.exists(filepath):
-                    ext = os.path.splitext(filepath)[1].lower()
-                    if ext in ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff']:
-                        try:
-                            doc.add_picture(filepath, width=Inches(5.0))
-                        except Exception as e:
-                            err_msg = '图片加载失败' if lang == 'zh' else 'Image load failed'
-                            doc.add_paragraph(f"[{err_msg}: {str(e)}]")
-            
+                add_picture(img)
+
             # 添加 EDX 表格数据
             if has_table:
                 elements = r_data.get('elements', [])
@@ -1703,7 +1750,7 @@ def export_sample_word(sample_id):
     # 构造导出文件名：编号-目标产物-状态
     def sanitize_filename(name):
         # 允许字母、数字、中文、空格以及 -_.
-        return "".join(c if (c.isalnum() or c in '-_. ') else '_' for c in name)
+        return "".join(c if (c.isalnum() or c in '-_. ') else '_' for c in (name or ''))[:36]
 
     safe_id = sanitize_filename(sample.get('id', '未命名'))
     
@@ -1716,80 +1763,76 @@ def export_sample_word(sample_id):
     
     download_filename = f"{safe_id}-{safe_target}-{safe_status}.docx"
     
-    return send_file(
+    return _protected_file(send_file(
         output,
         mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         as_attachment=True,
         download_name=download_filename
-    )
+    ))
 
 
 # ============================================================
 # 静态文件服务 (上传的文件)
 # ============================================================
 
-def _create_thumbnail(filepath, max_size=(300, 300)):
-    """生成缩略图，保存在同目录，前缀为 thumb_"""
-    try:
-        # Check if it's a valid image extension
-        ext = os.path.splitext(filepath)[1].lower()
-        if ext not in ['.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff']:
-            return
+_PREVIEW_FORMATS = ('JPEG', 'PNG', 'GIF', 'WEBP', 'BMP', 'TIFF')
+_PREVIEW_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff'}
 
-        img = Image.open(filepath)
-        # Convert to RGB mode if necessary (e.g. RGBA for PNGs before saving as JPEG, or just to be safe)
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
-            
-        img.thumbnail(max_size)
-        
-        dir_name = os.path.dirname(filepath)
-        base_name = os.path.basename(filepath)
-        thumb_path = os.path.join(dir_name, f"thumb_{base_name}")
-        
-        img.save(thumb_path)
-    except Exception as e:
-        app.logger.error(f"Failed to create thumbnail for {filepath}: {e}")
+
+def _raster_preview(path, thumbnail=None):
+    if path.suffix.lower() not in _PREVIEW_EXTENSIONS:
+        return None
+    try:
+        with Image.open(path, formats=_PREVIEW_FORMATS) as image:
+            if image.width * image.height > 32_000_000:
+                return None
+            image.load()
+            if thumbnail:
+                image.thumbnail(thumbnail)
+                image.convert('RGB').save(path.with_name('thumb_' + path.name))
+            return Image.MIME[image.format]
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        app.logger.warning("Image preview unavailable (%s)", type(exc).__name__)
+        return None
+
+
+def _create_thumbnail(filepath, max_size=(300, 300)):
+    _raster_preview(Path(filepath), thumbnail=max_size)
+
 
 @app.route('/uploads/<path:filename>')
 def serve_upload(filename):
-    use_thumb = request.args.get('thumb') == '1'
-    original_filename = None
-
-    # 获取原始文件名
     try:
-        conn = models.get_db()
-        # 将 URL 路径转为本地操作系统路径格式进行匹配，避免部分反斜杠问题，同时也支持 /
-        query_path = f"%{filename.replace('/', os.sep)}"
-        for table in ['photos', 'edx_images', 'xrd_images', 'data_files', 'other_files']:
-            query = f"SELECT filename FROM {table} WHERE filepath LIKE ?"
-            row = conn.execute(query, (query_path,)).fetchone()
+        root = Path(config.UPLOAD_FOLDER).resolve()
+        path = (root / filename).resolve()
+        if (not path.is_relative_to(root) or not path.is_file()
+                or path.relative_to(root).parts[0].casefold() == '_chat_images'):
+            return jsonify(error='附件不可用'), 404
+    except (OSError, ValueError) as exc:
+        app.logger.warning('Attachment path unavailable (%s)', type(exc).__name__)
+        return jsonify(error='附件不可用'), 404
+
+    with closing(models.get_db()) as conn:
+        for table in SAMPLE_ATTACHMENT_COLLECTIONS:
+            rows = conn.execute(
+                f"SELECT filename, filepath FROM {table} WHERE substr(filepath, -?) = ? COLLATE NOCASE",
+                (len(path.name), path.name))
+            row = next((item for item in rows if _attachment_path(item['filepath']) == path), None)
             if row:
-                original_filename = row['filename']
                 break
-        conn.close()
-    except Exception as e:
-        app.logger.error(f"Failed to query original filename: {e}")
+        else:
+            return jsonify(error='附件不可用'), 404
 
-    if use_thumb:
-        parts = filename.split('/')
-        if len(parts) > 0:
-            thumb_filename = '/'.join(parts[:-1] + [f"thumb_{parts[-1]}"]) if len(parts) > 1 else f"thumb_{parts[0]}"
-            
-            # Check if thumb exists (need native path for OS check)
-            full_thumb_path = os.path.join(config.UPLOAD_FOLDER, thumb_filename.replace('/', os.sep))
-            if os.path.exists(full_thumb_path):
-                # Send using POSIX path for Flask security
-                if original_filename:
-                    thumb_download_name = f"thumb_{original_filename}"
-                    return send_from_directory(config.UPLOAD_FOLDER, thumb_filename, download_name=thumb_download_name)
-                return send_from_directory(config.UPLOAD_FOLDER, thumb_filename)
-                
-    if original_filename:
-        # 如果是数据文件或普通文件，也可以通过 as_attachment 让用户直接点击链接直接下载，不过前端已经加了 download 属性
-        return send_from_directory(config.UPLOAD_FOLDER, filename, download_name=original_filename)
-
-    return send_from_directory(config.UPLOAD_FOLDER, filename)
+    name = _download_name(row['filename'])
+    if request.args.get('thumb') == '1':
+        thumb = path.with_name('thumb_' + path.name)
+        if thumb.is_file() and not thumb.is_symlink():
+            path = thumb
+            name = 'thumb_' + name
+    mime = _raster_preview(path)
+    response = send_from_directory(root, path.relative_to(root).as_posix(), download_name=name,
+                                   mimetype=mime or 'application/octet-stream', as_attachment=not mime)
+    return _protected_file(response)
 
 
 # ============================================================
