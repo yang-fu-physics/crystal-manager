@@ -20,7 +20,8 @@ from flask import Flask, Response, g, request, jsonify, render_template, send_fr
 from werkzeug.exceptions import BadRequest, Conflict, HTTPException
 from functools import wraps
 from PIL import Image
-import docx
+import struct
+from docx.image import exceptions as docx_image_errors
 from docx.shared import Inches, Pt
 
 # 当前目录加入 sys.path
@@ -56,10 +57,12 @@ logging.getLogger('httpx').setLevel(logging.WARNING)
 
 
 def _log_failure(exc):
-    frame = traceback.extract_tb(exc.__traceback__, limit=-1)[0]
+    frames = traceback.extract_tb(exc.__traceback__, limit=-1)
+    frame = frames[0] if frames else None
     app.logger.error('Request failed id=%s endpoint=%s type=%s at=%s:%s:%s',
                      uuid.uuid4().hex, request.endpoint, type(exc).__name__,
-                     Path(frame.filename).name, frame.name, frame.lineno)
+                     Path(frame.filename).name if frame else 'unknown', frame.name if frame else 'unknown',
+                     frame.lineno if frame else 0)
 
 
 @app.errorhandler(Exception)
@@ -344,18 +347,22 @@ def _download_name(value):
 
 
 def _attachment_path(stored):
-    root = Path(config.UPLOAD_FOLDER).resolve()
-    path = Path(stored).resolve()
-    if not path.is_relative_to(root):
-        # Migrated records may still name the previous installation (including Windows paths).
-        _, marker, suffix = stored.replace('\\', '/').rpartition('/uploads/')
-        if not marker or path.exists() or '..' in Path(suffix).parts:
+    try:
+        root = Path(config.UPLOAD_FOLDER).resolve()
+        path = Path(stored).resolve()
+        if not path.is_relative_to(root):
+            # Migrated records may still name the previous installation (including Windows paths).
+            _, marker, suffix = stored.replace('\\', '/').rpartition('/uploads/')
+            if not marker or path.exists() or '..' in Path(suffix).parts:
+                return None
+            path = (root / suffix).resolve()
+        if (not path.is_relative_to(root) or not path.is_file()
+                or path.relative_to(root).parts[0].casefold() == '_chat_images'):
             return None
-        path = (root / suffix).resolve()
-    if (not path.is_relative_to(root) or not path.is_file()
-            or path.relative_to(root).parts[0].casefold() == '_chat_images'):
+        return path
+    except (OSError, ValueError) as exc:
+        app.logger.warning('Attachment path unavailable (%s)', type(exc).__name__)
         return None
-    return path
 
 
 def _protected_file(response):
@@ -376,8 +383,8 @@ def download_sample_attachment(sample_id, collection, attachment_id):
     if attachment is None:
         return jsonify(error='该样品下不存在指定附件'), 404
 
-    uploads = Path(config.UPLOAD_FOLDER).resolve()
     try:
+        uploads = Path(config.UPLOAD_FOLDER).resolve()
         path = _attachment_path(attachment['filepath'])
         if path is None:
             return jsonify(error='样品附件不可用'), 404
@@ -1605,9 +1612,9 @@ def export_sample_word(sample_id):
             doc.add_paragraph(img.get('filename', '')).alignment = WD_PARAGRAPH_ALIGNMENT.CENTER
         try:
             doc.add_picture(str(path), width=Inches(5.0))
-        except (OSError, ValueError, IndexError, KeyError, ZeroDivisionError,
-                docx.image.exceptions.UnrecognizedImageError, docx.image.exceptions.UnexpectedEndOfFileError,
-                docx.image.exceptions.InvalidImageStreamError) as exc:
+        except (OSError, ValueError, IndexError, KeyError, ZeroDivisionError, struct.error,
+                docx_image_errors.UnrecognizedImageError, docx_image_errors.UnexpectedEndOfFileError,
+                docx_image_errors.InvalidImageStreamError) as exc:
             app.logger.warning('Word image unavailable (%s)', type(exc).__name__)
             doc.add_paragraph('[图片加载失败]' if lang == 'zh' else '[Image load failed]')
             return
@@ -1741,10 +1748,14 @@ def _create_thumbnail(filepath, max_size=(300, 300)):
 
 @app.route('/uploads/<path:filename>')
 def serve_upload(filename):
-    root = Path(config.UPLOAD_FOLDER).resolve()
-    path = (root / filename).resolve()
-    if (not path.is_relative_to(root) or not path.is_file()
-            or path.relative_to(root).parts[0].casefold() == '_chat_images'):
+    try:
+        root = Path(config.UPLOAD_FOLDER).resolve()
+        path = (root / filename).resolve()
+        if (not path.is_relative_to(root) or not path.is_file()
+                or path.relative_to(root).parts[0].casefold() == '_chat_images'):
+            return jsonify(error='附件不可用'), 404
+    except (OSError, ValueError) as exc:
+        app.logger.warning('Attachment path unavailable (%s)', type(exc).__name__)
         return jsonify(error='附件不可用'), 404
 
     with closing(models.get_db()) as conn:

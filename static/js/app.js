@@ -2039,7 +2039,7 @@ function renderPhotos(photos) {
         return `
             <div class="photo-item" data-preview="${src}">
                 <img src="${thumbSrc}" alt="${escapeHtml(p.filename)}" loading="lazy">
-                <a class="original-download" href="${src}" download title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
+                <a class="original-download" href="${src}" download="${escapeHtml(p.filename)}" title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
                 <button class="photo-delete" onclick="event.stopPropagation(); deleteAttachment('photos', ${p.id})" title="删除">×</button>
             </div>
         `;
@@ -2064,7 +2064,7 @@ function renderXrd(xrdImages) {
             return `
                 <div class="photo-item xrd-item" data-preview="${src}">
                     <img src="${src}" alt="${escapeHtml(filename)}" loading="lazy">
-                    <a class="original-download" href="${src}" download title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
+                    <a class="original-download" href="${src}" download="${escapeHtml(filename)}" title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
                     <button class="photo-delete" onclick="event.stopPropagation(); deleteAttachment('xrd', ${p.id})" title="删除">×</button>
                 </div>
             `;
@@ -2194,7 +2194,7 @@ function renderEdxList(edxImages) {
                 <div class="edx-content">
                     <div class="edx-image" data-preview="${src}">
                         <img src="${thumbSrc}" alt="${escapeHtml(edx.filename)}" loading="lazy">
-                        <a class="original-download" href="${src}" download title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
+                        <a class="original-download" href="${src}" download="${escapeHtml(edx.filename)}" title="${currentLang === 'zh' ? '下载原件' : 'Download original'}">↓</a>
                     </div>
                     <div class="edx-table-container" id="edxTable_${edx.id}">
                         ${tableHtml}

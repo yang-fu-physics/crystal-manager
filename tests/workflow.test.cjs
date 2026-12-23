@@ -655,6 +655,7 @@ test('attachment names and EDX values remain text', async t => {
     w.renderPhotos([{id: 7, filename, filepath: "/store/uploads/S' #1/photo.png"}]);
     const img = w.document.querySelector('.photo-item img');
     assert.equal(img.alt, filename);
+    assert.equal(img.parentElement.querySelector('a[download]').download, filename);
     assert.equal(img.parentElement.dataset.preview, '/uploads/S%27%20%231/photo.png');
     assert.equal(img.parentElement.hasAttribute('onclick'), false);
     const table = w.document.createElement('div');

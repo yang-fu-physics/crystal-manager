@@ -132,3 +132,43 @@ def test_upload_root_alias_and_linked_thumbnail(client, tmp_path, monkeypatch):
     models.add_photo('D', 'image', str(path))
     with client.get('/uploads/photo.png?thumb=1') as response:
         assert response.data == b'original'
+
+
+@pytest.mark.parametrize('failure', [OSError, ValueError])
+def test_unavailable_attachment_paths_do_not_break_reports(client, monkeypatch, caplog, failure):
+    models.create_sample({'id': 'D'})
+    root = Path(test_config.UPLOAD_FOLDER)
+    old = root.parent / 'old' / 'uploads' / 'offline.png'
+    (root / old.name).write_bytes(b'local')
+    key = models.add_edx_image('D', old.name, str(old))
+    models.add_photo('D', old.name, str(old))
+    resolve = Path.resolve
+
+    def unavailable(path, *args, **kwargs):
+        if path in (old, root / 'invalid.png'):
+            raise failure('private-storage-path')
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', unavailable)
+    for url in ['/uploads/invalid.png', '/uploads/offline.png', f'/api/samples/D/attachments/edx_images/{key}']:
+        assert client.get(url).status_code == 404
+    assert client.post(f'/api/edx/{key}/recognize').status_code == 404
+    assert client.get('/api/samples/D/export_word').status_code == 200
+    assert 'private-storage-path' not in caplog.text
+
+
+def test_truncated_image_does_not_abort_word(client, monkeypatch, caplog):
+    import struct
+    from docx.document import Document
+    from app import _log_failure
+
+    models.create_sample({'id': 'D'})
+    path = Path(test_config.UPLOAD_FOLDER, 'broken.png')
+    path.write_bytes(b'incomplete')
+    models.add_photo('D', path.name, str(path))
+    monkeypatch.setattr(Document, 'add_picture', Mock(side_effect=struct.error('private-details')))
+    response = client.get('/api/samples/D/export_word')
+    assert response.status_code == 200 and response.data.startswith(b'PK')
+    _log_failure(ValueError('private-details'))
+    assert 'unknown:unknown:0' in caplog.text
+    assert 'private-details' not in caplog.text
