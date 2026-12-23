@@ -1,4 +1,5 @@
 import csv
+import logging
 from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import Mock
@@ -49,6 +50,13 @@ def test_csv_text_and_negative_scientific_values(client):
     assert row[3] == "'=1+2"
     assert row[5:] == ["'  @note", "-1.2e-4", "", "", "", "'=base"]
     assert models.get_sample("DEMO")["results"] == "=1+2"
+
+
+@pytest.mark.parametrize("logger_name", ["httpx", "httpx2"])
+def test_upstream_request_urls_are_not_logged(logger_name, caplog):
+    caplog.set_level(logging.INFO)
+    logging.getLogger(logger_name).info("HTTP Request: POST https://upstream.invalid/v1")
+    assert "upstream.invalid" not in caplog.text
 
 
 def test_edx_failure_preserves_results_and_redacts(client, monkeypatch, caplog):

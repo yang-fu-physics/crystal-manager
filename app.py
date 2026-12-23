@@ -67,8 +67,9 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S',
 )
 
-# httpx INFO logs contain upstream URLs.
+# Both HTTP clients log upstream URLs at INFO.
 logging.getLogger('httpx').setLevel(logging.WARNING)
+logging.getLogger('httpx2').setLevel(logging.WARNING)
 
 
 def _log_failure(exc):
