@@ -1293,3 +1293,87 @@ test('review inbox previews pending proposal images and updates URLs on confirm 
     assert.match(el('[data-message-id="m1"] .ai-proposal-images').textContent, /Saved images \(1\)/);
     assert.match(el('[data-message-id="m2"] .ai-proposal-images').textContent, /Unsaved images \(1\)/);
 });
+
+test('open review card expires automatically, drops preview links and clears timers on switch', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    const otherId = '1'.repeat(32);
+    const img1 = 'c'.repeat(32);
+    let nowMs = 1_700_000_000_000;
+    const scheduled = new Map();
+    let nextTimerId = 1;
+    const cleared = [];
+    w.Date.now = () => nowMs;
+    w.setTimeout = (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, {fn, delay});
+        return id;
+    };
+    w.clearTimeout = id => {
+        if (scheduled.delete(id)) cleared.push(id);
+    };
+
+    const reviewConv = () => ({
+        id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-24T12:00:00',
+        external_review: true, pending_count: 1, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'FeSe', created_at: '2026-12-24T12:00:00', images: []},
+            {
+                id: 'm-exp', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal_expires: nowMs / 1000 + 60,
+                proposal: {
+                    kind: 'family_note', family: 'FeSe', operation: 'append', token: 'tok-exp',
+                    diff: ['+![相图](/api/family-note/images/' + img1 + ')'],
+                    images: [{id: img1, key: 'fig1', filename: 'temp.png', mime: 'image/png', size: 1024}],
+                },
+            },
+        ],
+    });
+    const otherConv = {id: otherId, title: 'Normal', revision: 1, updated_at: '2026-12-24T11:00:00', messages: []};
+    w.fetch = async url => {
+        const headers = new w.Headers({'X-Server-Epoch': String(nowMs / 1000)});
+        if (url === '/api/chat/conversations') {
+            return {ok: true, headers, json: async () => [
+                {id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-24T12:00:00', external_review: true, pending_count: 1},
+                {id: otherId, title: 'Normal', revision: 1, updated_at: '2026-12-24T11:00:00'},
+            ]};
+        }
+        if (url.endsWith('/' + reviewId)) return {ok: true, headers, json: async () => reviewConv()};
+        return {ok: true, headers, json: async () => otherConv};
+    };
+    w.localStorage.setItem('crystal-chat-conversation', reviewId);
+    w.eval("let currentLang = 'zh', isNewSample = false, currentSampleId = null, journal = {};\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await tick();
+
+    // Pending card renders preview image and schedules an expiry timer.
+    assert.equal(el('[data-message-id="m-exp"] a.ai-proposal-image').getAttribute('href'), '/api/chat/proposal-images/' + img1);
+    assert.equal(el('[data-message-id="m-exp"] .ai-chat-primary').disabled, false);
+    assert.equal(scheduled.size, 1);
+    const [timerId, entry] = [...scheduled.entries()][0];
+    assert.equal(entry.delay, 60000);
+
+    // Advance mock clock past expiry and trigger timer: card disables confirm, removes <img>, decrements pending_count.
+    nowMs += 61_000;
+    scheduled.delete(timerId);
+    entry.fn();
+    const expiredCard = el('[data-message-id="m-exp"]');
+    assert.equal(expiredCard.querySelector('.ai-chat-primary').disabled, true);
+    assert.equal(expiredCard.querySelector('.ai-proposal-images img'), null);
+    assert.equal(expiredCard.querySelector('a.ai-proposal-image'), null);
+    assert.match(expiredCard.querySelector('.ai-proposal-images').textContent, /未保存插图 \(1\)/);
+    assert.match(expiredCard.querySelector('.ai-chat-outcome').textContent, /已过期/);
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 0/);
+
+    // Reload review conversation, then switch to normal chat before expiry: timer must be cleared cleanly.
+    el('#aiChatRefresh').click();
+    await tick();
+    assert.equal(scheduled.size, 1);
+    el('#aiChatConversations').value = otherId;
+    el('#aiChatConversations').dispatchEvent(new w.Event('change'));
+    await tick();
+    assert.equal(scheduled.size, 0);
+    assert.ok(cleared.length >= 1);
+});

@@ -19,7 +19,41 @@ import config
 logger = logging.getLogger("crystal.backup")
 MANIFEST_PATH = os.path.join(config.BACKUP_FOLDER, "manifest.json")
 TIMESTAMP_FMT = "%Y-%m-%d_%H-%M-%S_%f"
+PROPOSAL_CLEANUP_INTERVAL_SECONDS = 300
 _backup_mutex = threading.Lock()
+
+
+def _purge_expired_proposal_images_conn(conn, now=None):
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "proposal_images" not in tables or "chat_messages" not in tables:
+        return 0
+    if conn.execute("SELECT 1 FROM proposal_images LIMIT 1").fetchone() is None:
+        return 0
+    cutoff = time.time() if now is None else now
+    deleted = conn.execute(
+        "DELETE FROM proposal_images WHERE EXISTS ("
+        "SELECT 1 FROM chat_messages m WHERE m.id = proposal_images.message_id "
+        "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
+        (cutoff,),
+    ).rowcount
+    if deleted and conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+        conn.execute("PRAGMA incremental_vacuum").fetchall()
+    return deleted
+
+
+def purge_expired_proposal_images(database=None, now=None):
+    target = getattr(config, "DATABASE_PATH", None) if database is None else database
+    if not target or not os.path.exists(target):
+        return 0
+    with closing(sqlite3.connect(target)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "proposal_images" not in tables or "chat_messages" not in tables:
+            return 0
+        if conn.execute("SELECT 1 FROM proposal_images LIMIT 1").fetchone() is None:
+            return 0
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return _purge_expired_proposal_images_conn(conn, now=now)
 
 
 @contextmanager
@@ -92,7 +126,11 @@ def _copy_database(source, destination, compact=False):
         with closing(sqlite3.connect(destination)) as dst:
             with dst:
                 src.backup(dst, pages=256, sleep=0.05)
-            needs_vacuum = compact and dst.execute('PRAGMA freelist_count').fetchone()[0] >= 256
+            purged = 0
+            if compact:
+                with dst:
+                    purged = _purge_expired_proposal_images_conn(dst)
+            needs_vacuum = compact and (purged > 0 or dst.execute('PRAGMA freelist_count').fetchone()[0] >= 256)
     # Release the live database before rebuilding the staged snapshot.
     if needs_vacuum:
         with closing(sqlite3.connect(destination)) as snapshot:
@@ -431,8 +469,13 @@ _stop_event = threading.Event()
 def _scheduler_loop():
     # 同时到期时先完整、后增量，避免启动时并发重置恢复基线。
     next_full = next_incremental = time.monotonic()
+    next_cleanup = next_full + PROPOSAL_CLEANUP_INTERVAL_SECONDS
     while not _stop_event.is_set():
         if time.monotonic() >= next_full:
+            try:
+                purge_expired_proposal_images()
+            except (OSError, sqlite3.Error):
+                logger.exception("清理过期暂存插图失败")
             try:
                 run_full_backup()
             except (OSError, sqlite3.Error, zipfile.BadZipFile, ValueError):
@@ -440,11 +483,21 @@ def _scheduler_loop():
             next_full = time.monotonic() + config.FULL_BACKUP_INTERVAL_HOURS * 3600
         if not _stop_event.is_set() and time.monotonic() >= next_incremental:
             try:
+                purge_expired_proposal_images()
+            except (OSError, sqlite3.Error):
+                logger.exception("清理过期暂存插图失败")
+            try:
                 run_backup()
             except (OSError, sqlite3.Error, zipfile.BadZipFile, ValueError):
                 logger.exception("定时增量备份失败")
             next_incremental = time.monotonic() + config.BACKUP_INTERVAL_HOURS * 3600
-        _stop_event.wait(max(0, min(next_full, next_incremental) - time.monotonic()))
+        if not _stop_event.is_set() and time.monotonic() >= next_cleanup:
+            try:
+                purge_expired_proposal_images()
+            except (OSError, sqlite3.Error):
+                logger.exception("清理过期暂存插图失败")
+            next_cleanup = time.monotonic() + PROPOSAL_CLEANUP_INTERVAL_SECONDS
+        _stop_event.wait(max(0, min(next_full, next_incremental, next_cleanup) - time.monotonic()))
 
 
 def start_scheduler():

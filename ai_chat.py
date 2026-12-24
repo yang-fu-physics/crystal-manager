@@ -329,6 +329,15 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
     staged_ids = [image['id'] for image in staged_images]
+    if staged_ids:
+        active = family_notes.active_image_refs(after)
+        if not set(staged_ids).issubset(active):
+            raise BadRequest('上传的图片必须在最终正文中以有效的 Markdown 插图语法引用')
+    new_upload_refs = {ref for _, _, ref in family_notes.upload_image_spans(after)} - {
+        ref for _, _, ref in family_notes.upload_image_spans(before)
+    }
+    if new_upload_refs or family_notes.upload_image_spans(new):
+        raise BadRequest('检测到未附带图片文件的 upload:// 插图占位符，请使用 multipart/form-data 上传对应图片')
     if family_notes.IMAGE_REF.search(after):
         with closing(models.get_db()) as conn:
             family_notes.validate_images(conn, family, after, allowed_ids=set(staged_ids))

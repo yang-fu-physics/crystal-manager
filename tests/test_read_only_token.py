@@ -283,3 +283,60 @@ def test_token_reads_current_journal_images_only(client, app, read_headers):
     restored = client.put(note_url, headers={'If-Match': edited.headers['ETag']}, json={'restore': saved.json['id']})
     assert restored.status_code == 200
     assert reader.get(img_path, headers=read_headers).status_code == 200
+
+
+def test_token_rejects_non_image_external_suffixed_and_code_references(client, app, monkeypatch, read_headers):
+    from PIL import Image
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer-token', raising=False)
+    writer_headers = {'Authorization': 'Bearer writer-token'}
+    key = 'b' * 32
+    img_path = '/api/family-note/images/' + key
+    models.create_sample({'id': 'A', 'family': 'NiBiTe'})
+    note_url = '/api/family-note?name=NiBiTe'
+    buf = BytesIO()
+    Image.new('RGB', (16, 12), 'green').save(buf, 'PNG')
+    buf.seek(0)
+    saved = client.put(note_url, headers={'If-Match': client.get(note_url).headers['ETag']},
+                       data={'content': f'![ok]({img_path})', key: (buf, 'ok.png')})
+    assert saved.status_code == 200
+    etag = saved.headers['ETag']
+
+    reader = app.test_client()
+    # Non-active / non-site-local references must NOT grant token access (GET or HEAD).
+    for inactive_md in (
+        f'![Fig](https://example.test{img_path}.png)',
+        f'![Fig](https://example.test{img_path})',
+        f'![Fig]({img_path}.png)',
+        f'![Fig]({img_path}/extra)',
+        f'![Fig]({img_path}?v=1)',
+        f'[Link]({img_path})',
+        f'`![Fig]({img_path})`',
+        f'`{img_path}`',
+        f'```md\n![Fig]({img_path})\n```',
+        f'~~~\n![Fig]({img_path})\n~~~',
+        f'Paragraph\n\n    ![Fig]({img_path})',
+        f'\\![Fig]({img_path})',
+    ):
+        updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
+        assert updated.status_code == 200, inactive_md
+        etag = updated.headers['ETag']
+        assert client.get(img_path).status_code == 200
+        for hdr in (read_headers, writer_headers):
+            assert reader.get(img_path, headers=hdr).status_code == 404, inactive_md
+            assert reader.head(img_path, headers=hdr).status_code == 404, inactive_md
+
+    # Valid site-local Markdown image forms MUST grant token access (GET and HEAD).
+    for active_md in (
+        f'![Fig]({img_path} "caption")',
+        f'![[A]]({img_path})',
+        f'![Fig](<{img_path}>)',
+        f'[![Fig]({img_path})](https://example.test)',
+        f'![Fig][ref]\n\n[ref]: {img_path}',
+    ):
+        updated = client.put(note_url, headers={'If-Match': etag}, json={'content': active_md})
+        assert updated.status_code == 200, active_md
+        etag = updated.headers['ETag']
+        for hdr in (read_headers, writer_headers):
+            assert reader.get(img_path, headers=hdr).status_code == 200, active_md
+            assert reader.head(img_path, headers=hdr).status_code == 200, active_md

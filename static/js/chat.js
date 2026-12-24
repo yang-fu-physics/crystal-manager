@@ -108,6 +108,8 @@ let chatConversationList = [];
 let chatBusy = false;
 let chatReplyController = null;
 let chatPendingImages = [];
+const chatExpiryTimers = new Map();
+let chatClockOffsetSec = 0;
 const rememberedChatWidth = localStorage.getItem('crystal-chat-width');
 let chatWidth = rememberedChatWidth === null ? 360 : Number(rememberedChatWidth);
 if (!Number.isFinite(chatWidth)) chatWidth = 360;
@@ -186,7 +188,22 @@ function setChatBusy(busy, status = '') {
     if (busy && chatSmallScreen.matches) document.getElementById('aiChatClose').focus({preventScroll: true});
     if (!busy) openReviewLink();
 }
+function clearChatExpiryTimer(id) {
+    const timer = chatExpiryTimers.get(id);
+    if (timer !== undefined) {
+        clearTimeout(timer);
+        chatExpiryTimers.delete(id);
+    }
+}
+function clearChatExpiryTimers() {
+    for (const timer of chatExpiryTimers.values()) clearTimeout(timer);
+    chatExpiryTimers.clear();
+}
+function currentChatEpochSec() {
+    return Date.now() / 1000 + chatClockOffsetSec;
+}
 function showChatWelcome() {
+    clearChatExpiryTimers();
     chatMessages.replaceChildren();
     const welcome = chatElement('div', 'ai-chat-welcome', chatText('welcome'));
     const examples = chatElement('div', 'ai-chat-examples');
@@ -280,6 +297,10 @@ function chatValue(field, value) {
 }
 async function chatRequest(url, options) {
     const response = await apiFetch(url, options);
+    const serverEpoch = Number(response.headers?.get?.('X-Server-Epoch'));
+    if (Number.isFinite(serverEpoch) && serverEpoch > 0) {
+        chatClockOffsetSec = serverEpoch - Date.now() / 1000;
+    }
     const data = await response.json();
     if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
     return data;
@@ -331,6 +352,9 @@ async function loadChatConversations() {
     renderChatConversations();
 }
 function setChatConversation(conversation, render = true) {
+    if (render && typeof conversation.server_now === 'number') {
+        chatClockOffsetSec = conversation.server_now - Date.now() / 1000;
+    }
     chatConversation = conversation;
     const {messages, ...summary} = conversation;
     chatConversationList = [summary, ...chatConversationList.filter(item => item.id !== conversation.id)]
@@ -392,6 +416,7 @@ function renderReviewPage() {
 }
 
 function renderChatConversation() {
+    clearChatExpiryTimers();
     chatMessages.replaceChildren();
     const review = !!chatConversation.external_review;
     chatPanel.classList.toggle('ai-review', review);
@@ -461,7 +486,40 @@ function chatProposalImages(message) {
     section.append(gallery);
     return section;
 }
+function scheduleChatProposalExpiry(message) {
+    clearChatExpiryTimer(message.id);
+    if (message.state !== 'pending' || !message.can_confirm || typeof message.proposal_expires !== 'number') return;
+    const remainingMs = Math.ceil((message.proposal_expires - currentChatEpochSec()) * 1000);
+    if (remainingMs <= 0) {
+        message.can_confirm = false;
+        return;
+    }
+    const timer = setTimeout(() => {
+        chatExpiryTimers.delete(message.id);
+        if (!chatConversation || message.state !== 'pending' || !message.can_confirm) return;
+        const currentCard = chatMessages.querySelector(`[data-message-id="${message.id}"]`);
+        if (!currentCard) return;
+        const leftMs = Math.ceil((message.proposal_expires - currentChatEpochSec()) * 1000);
+        if (leftMs > 0) {
+            scheduleChatProposalExpiry(message);
+            return;
+        }
+        message.can_confirm = false;
+        if (chatConversation.external_review && typeof chatConversation.pending_count === 'number'
+                && chatConversation.pending_count > 0) {
+            chatConversation.pending_count--;
+            const summary = chatConversationList.find(item => item.id === chatConversation.id);
+            if (summary && summary.pending_count > 0) summary.pending_count--;
+            renderChatConversations();
+        }
+        const scrollTop = chatMessages.scrollTop;
+        currentCard.replaceWith(chatProposalCard(message));
+        chatMessages.scrollTop = scrollTop;
+    }, Math.min(remainingMs, 2147483647));
+    chatExpiryTimers.set(message.id, timer);
+}
 function chatProposalCard(message) {
+    scheduleChatProposalExpiry(message);
     const proposal = message.proposal;
     const card = chatElement('section', 'ai-chat-proposal');
     card.dataset.messageId = message.id;
@@ -768,6 +826,7 @@ chatDelete.addEventListener('click', async () => {
             method: 'DELETE', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({revision: conversation.revision}),
         });
+        clearChatExpiryTimers();
         chatConversation = null;
         chatConversationList = chatConversationList.filter(item => item.id !== conversation.id);
         localStorage.removeItem('crystal-chat-conversation');

@@ -74,6 +74,32 @@ def test_cli_multipart_and_journal_image_validation(tmp_path):
                                      'new_text': '![a](upload://a) ![b](upload://b)'}}), [f'a={img}']),
         (json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create',
                                      'new_text': '![a](upload://../bad)'}}), [f'a={img}']),
+        (json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create',
+                                     'new_text': 'bare upload://a text'}}), [f'a={img}']),
     ]:
         with pytest.raises(SystemExit):
             cli.encode_multipart_proposal(raw, specs)
+
+    # F3: CLI without --image rejects family_note with active upload:// placeholder.
+    prop_file = tmp_path / 'unbound.json'
+    prop_file.write_text(valid_note, encoding='utf-8')
+    assert cli.extract_upload_image_refs('![[DEMO-001]](upload://fig1)') == ['fig1']
+    assert cli.extract_upload_image_refs('`![a](upload://fig1)`') == []
+    assert cli.extract_upload_image_refs('```\n![a](upload://fig1)\n```') == []
+    with pytest.raises(SystemExit, match='no --image flags were provided'):
+        import sys
+        old_argv = sys.argv
+        try:
+            sys.argv = ['crystal_api.py', '--base-url', 'https://example.test', 'propose', '--file', str(prop_file)]
+            import os
+            old_tok = os.environ.get('CRYSTAL_WRITE_TOKEN')
+            os.environ['CRYSTAL_WRITE_TOKEN'] = 'test-write-token'
+            try:
+                cli.main()
+            finally:
+                if old_tok is None:
+                    os.environ.pop('CRYSTAL_WRITE_TOKEN', None)
+                else:
+                    os.environ['CRYSTAL_WRITE_TOKEN'] = old_tok
+        finally:
+            sys.argv = old_argv

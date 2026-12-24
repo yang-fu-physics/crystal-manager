@@ -404,3 +404,63 @@ def test_external_proposal_image_validation_merge_and_conflict(app, client, monk
     assert client.get(PATH).status_code == 200 and client.get(new_url).status_code == 200
     assert client.post('/api/chat/confirm', json={'token': race_tok}).status_code == 409
     assert client.get(race_url).status_code == 404
+
+
+def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(app, client, monkeypatch):
+    import json
+    import chat_history
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S1', 'family': 'F'})
+    note_url = '/api/family-note?name=F'
+    base = client.put(note_url, headers={'If-Match': client.get(note_url).headers['ETag']},
+                      json={'content': '![Fig](TEMPabc)\n\n```\nSLOT\n```'})
+    assert base.status_code == 200
+    ver = base.json['version']
+    png = _make_image_bytes('PNG')
+
+    # F3: pure JSON proposal introducing unbound upload:// image placeholder is rejected.
+    for payload in (
+        {'family_note': {'family': 'F', 'version': ver, 'operation': 'append', 'new_text': '![Fig](upload://a)'}},
+        {'family_note': {'family': 'F', 'version': ver, 'operation': 'replace',
+                         'old_text': 'TEMPabc', 'new_text': 'upload://a'}},
+        {'family_note': {'family': 'F', 'version': ver, 'operation': 'append',
+                         'new_text': '![Fig][r]\n\n[r]: upload://a'}},
+    ):
+        assert app.test_client().post('/api/proposals', headers=writer, json=payload).status_code == 400
+    assert not chat_history.list_conversations()
+
+    # F3: inline/fenced code mentioning upload:// in JSON mode remains allowed.
+    code_ok = app.test_client().post('/api/proposals', headers=writer, json={
+        'family_note': {'family': 'F', 'version': ver, 'operation': 'append', 'new_text': '示例：`![Fig](upload://a)`'},
+    })
+    assert code_ok.status_code == 202
+
+    # F4: multipart replace creating concatenated/non-renderable or code-fenced image refs is rejected.
+    for op_args in (
+        {'operation': 'replace', 'old_text': 'TEMP', 'new_text': 'upload://a'},
+        {'operation': 'replace', 'old_text': '![Fig](TEMP', 'new_text': '![Fig](upload://a'},
+        {'operation': 'replace', 'old_text': 'SLOT', 'new_text': '![Fig](upload://a)'},
+        {'operation': 'append', 'new_text': 'bare upload://a text'},
+    ):
+        res = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {'family': 'F', 'version': ver, **op_args}}),
+            'a': (BytesIO(png), 'a.png'),
+        })
+        assert res.status_code == 400, op_args
+    assert _proposal_image_count() == 0
+
+    # F6: cleanup query drives from proposal_images and probes chat_messages via index (no full chat_messages scan).
+    conn = models.get_db()
+    try:
+        plan = [row['detail'] for row in conn.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM proposal_images WHERE EXISTS ("
+            "SELECT 1 FROM chat_messages m WHERE m.id = proposal_images.message_id "
+            "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
+            (0.0,),
+        ).fetchall()]
+    finally:
+        conn.close()
+    assert not any('SCAN chat_messages' in step or 'SCAN m' in step for step in plan), plan
+    assert any('SEARCH m' in step for step in plan), plan

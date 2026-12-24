@@ -25,8 +25,10 @@ import uuid
 COLLECTIONS = ("photos", "edx_images", "xrd_images", "data_files", "other_files")
 JOURNAL_IMAGE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 UPLOAD_IMAGE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-RAW_UPLOAD_IMAGE_REF_RE = re.compile(r"upload://([^\s)\]>]*)")
 MAX_JOURNAL_IMAGE_BYTES = 12 * 1024 * 1024
+_FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(?:>[ ]?)*([ ]{0,3})(`{3,}|~{3,})(.*)$")
+_MD_UPLOAD_DEST_RE = re.compile(r"^\(\s*<?upload://([^>\s)]*)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)")
+_MD_UPLOAD_REFDEF_RE = re.compile(r"^[ ]{0,3}\[([^\[\]\n]{1,999})\]:[ \t]*<?upload://([^>\s]*)>?(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$")
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -229,6 +231,147 @@ def resolve_same_origin(base, target):
     return base + rel
 
 
+def _strip_markdown_code(text):
+    out = []
+    fence_char = None
+    fence_len = 0
+    prev_blank = True
+    in_indented = False
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        if fence_char is not None:
+            stripped = re.sub(r"^[ ]{0,3}(?:>[ ]?)*", "", body)
+            if re.match(r"^[ ]{0,3}" + re.escape(fence_char) + r"{" + str(fence_len) + r",}[ \t]*$", stripped):
+                fence_char = None
+                prev_blank = True
+            continue
+        if not body.strip():
+            prev_blank = True
+            in_indented = False
+            out.append(line)
+            continue
+        if (body.startswith("    ") or body.startswith("\t")) and (in_indented or prev_blank):
+            in_indented = True
+            prev_blank = False
+            continue
+        in_indented = False
+        fm = _FENCE_OPEN_RE.match(body)
+        if fm and not (fm.group(2)[0] == "`" and "`" in fm.group(3)):
+            fence_char = fm.group(2)[0]
+            fence_len = len(fm.group(2))
+            prev_blank = False
+            continue
+        prev_blank = False
+        out.append(line)
+    # Strip inline code spans of matching backtick runs.
+    joined = "".join(out)
+    res = []
+    i = 0
+    n = len(joined)
+    while i < n:
+        if joined[i] == "`":
+            ticks = 0
+            while i + ticks < n and joined[i + ticks] == "`":
+                ticks += 1
+            j = i + ticks
+            found = -1
+            while j < n:
+                if joined[j] == "`":
+                    run = 0
+                    while j + run < n and joined[j + run] == "`":
+                        run += 1
+                    if run == ticks:
+                        found = j + run
+                        break
+                    j += run
+                else:
+                    j += 1
+            if found != -1:
+                i = found
+                continue
+            res.append(joined[i : i + ticks])
+            i += ticks
+            continue
+        res.append(joined[i])
+        i += 1
+    return "".join(res)
+
+
+def _find_balanced_bracket(text, open_pos):
+    depth = 1
+    i = open_pos + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def extract_upload_image_refs(text):
+    cleaned = _strip_markdown_code(text)
+    ref_defs = {}
+    can_start_def = True
+    for line in cleaned.splitlines():
+        if not line.strip():
+            can_start_def = True
+            continue
+        if can_start_def:
+            m = _MD_UPLOAD_REFDEF_RE.match(line)
+            if m:
+                label = " ".join(m.group(1).strip().split()).casefold()
+                if label and label not in ref_defs:
+                    ref_defs[label] = m.group(2)
+                continue
+        can_start_def = False
+
+    refs = []
+    i = 0
+    n = len(cleaned)
+    while i < n:
+        if cleaned[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if cleaned[i] == "!" and i + 1 < n and cleaned[i + 1] == "[":
+            close_alt = _find_balanced_bracket(cleaned, i + 1)
+            if close_alt < 0:
+                i += 2
+                continue
+            nxt = close_alt + 1
+            if nxt < n and cleaned[nxt] == "(":
+                dm = _MD_UPLOAD_DEST_RE.match(cleaned[nxt:])
+                if dm:
+                    refs.append(dm.group(1))
+                    i = nxt + dm.end()
+                    continue
+            elif nxt < n and cleaned[nxt] == "[":
+                close_ref = _find_balanced_bracket(cleaned, nxt)
+                if close_ref >= 0:
+                    raw_label = cleaned[nxt + 1 : close_ref] or cleaned[i + 2 : close_alt]
+                    label = " ".join(raw_label.strip().split()).casefold()
+                    if label in ref_defs:
+                        refs.append(ref_defs[label])
+                        i = close_ref + 1
+                        continue
+            label = " ".join(cleaned[i + 2 : close_alt].strip().split()).casefold()
+            if label in ref_defs:
+                refs.append(ref_defs[label])
+                i = close_alt + 1
+                continue
+            i += 2
+            continue
+        i += 1
+    return refs
+
+
 def encode_multipart_proposal(raw_json, image_specs):
     try:
         parsed = json.loads(raw_json)
@@ -243,7 +386,7 @@ def encode_multipart_proposal(raw_json, image_specs):
         raise SystemExit("family_note.new_text must be a string when attaching images.")
 
     refs = set()
-    for ref in RAW_UPLOAD_IMAGE_REF_RE.findall(new_text):
+    for ref in extract_upload_image_refs(new_text):
         if not UPLOAD_IMAGE_KEY_RE.fullmatch(ref) or ref == "payload":
             raise SystemExit(f"Invalid upload:// image placeholder key: {ref!r}")
         refs.add(ref)
@@ -529,9 +672,18 @@ def main():
             )
             return
         try:
-            json.loads(raw)
+            parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise SystemExit(f"Invalid JSON proposal: {exc}") from exc
+        if (
+            isinstance(parsed, dict)
+            and isinstance(parsed.get("family_note"), dict)
+            and isinstance(parsed["family_note"].get("new_text"), str)
+            and extract_upload_image_refs(parsed["family_note"]["new_text"])
+        ):
+            raise SystemExit(
+                "family_note.new_text contains upload:// image placeholder(s), but no --image flags were provided."
+            )
         http_call(f"{base}/api/proposals", token, method="POST", body=raw.encode("utf-8"), timeout=args.timeout)
 
 

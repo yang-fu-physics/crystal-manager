@@ -651,6 +651,7 @@ def chat_conversation(conversation_id):
         chat_history.delete_conversation(conversation_id, data['revision'])
         return jsonify(deleted=True)
     response = jsonify(chat_history.get_conversation(conversation_id, batch=request.args.get('batch')))
+    response.headers['X-Server-Epoch'] = str(time.time())
     response.cache_control.no_store = True
     return response
 
@@ -771,6 +772,9 @@ def confirm_sample_chat():
     message = chat_history.get_action(data.get('token'))
     if message['state'] != 'pending':
         raise Conflict('方案已处理或被后续消息替代')
+    if message['proposal_expires'] is not None and message['proposal_expires'] <= time.time():
+        chat_history.purge_expired_proposal_images()
+        raise BadRequest('方案已过期或被修改，请重新生成')
     conversation_id = message['conversation_id']
     with models.transaction() as conn:
         chat_history.transition(message, 'pending', 'confirming', conn=conn)

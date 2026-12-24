@@ -200,9 +200,12 @@ def append_turn(conversation, content, result, images=()):
 
 def cleanup_proposal_images(conn, now=None):
     cutoff = time.time() if now is None else now
+    if conn.execute('SELECT 1 FROM proposal_images LIMIT 1').fetchone() is None:
+        return 0
     deleted = conn.execute(
-        "DELETE FROM proposal_images WHERE message_id IN ("
-        "SELECT id FROM chat_messages WHERE state <> 'pending' OR proposal_expires IS NULL OR proposal_expires <= ?)",
+        "DELETE FROM proposal_images WHERE EXISTS ("
+        "SELECT 1 FROM chat_messages m WHERE m.id = proposal_images.message_id "
+        "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
         (cutoff,),
     ).rowcount
     if deleted and conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
@@ -210,15 +213,23 @@ def cleanup_proposal_images(conn, now=None):
     return deleted
 
 
+def purge_expired_proposal_images(now=None):
+    with models.transaction() as conn:
+        return cleanup_proposal_images(conn, now=now)
+
+
 def get_proposal_image(image_id):
+    now = time.time()
     with closing(models.get_db()) as conn:
         row = conn.execute(
-            "SELECT p.id, p.family, p.filename, p.mime, p.data FROM proposal_images p "
-            "JOIN chat_messages m ON m.id = p.message_id "
-            "WHERE p.id = ? AND m.state = 'pending' AND m.proposal_expires > ?",
-            (image_id, time.time()),
+            "SELECT p.id, p.family, p.filename, p.mime, p.data, m.state, m.proposal_expires "
+            "FROM proposal_images p JOIN chat_messages m ON m.id = p.message_id WHERE p.id = ?",
+            (image_id,),
         ).fetchone()
     if row is None:
+        raise NotFound('图片不存在或已失效')
+    if row['state'] != 'pending' or row['proposal_expires'] is None or row['proposal_expires'] <= now:
+        purge_expired_proposal_images(now=now)
         raise NotFound('图片不存在或已失效')
     return dict(row)
 

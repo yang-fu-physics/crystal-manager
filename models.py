@@ -270,14 +270,16 @@ has_pdf INTEGER DEFAULT 0,
     cursor.execute("""UPDATE chat_messages SET state='failed', outcome=?
                       WHERE state IN ('confirming','undoing')""",
                    ('上次操作被中断，请核对样品现状后再继续。',))
-    deleted = cursor.execute(
-        """DELETE FROM proposal_images WHERE message_id IN (
-               SELECT id FROM chat_messages
-               WHERE state <> 'pending' OR proposal_expires IS NULL OR proposal_expires <= ?)""",
-        (time.time(),),
-    ).rowcount
-    if deleted and cursor.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
-        cursor.execute('PRAGMA incremental_vacuum').fetchall()
+    if cursor.execute('SELECT 1 FROM proposal_images LIMIT 1').fetchone() is not None:
+        deleted = cursor.execute(
+            """DELETE FROM proposal_images WHERE EXISTS (
+                   SELECT 1 FROM chat_messages m
+                   WHERE m.id = proposal_images.message_id
+                     AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))""",
+            (time.time(),),
+        ).rowcount
+        if deleted and cursor.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
+            cursor.execute('PRAGMA incremental_vacuum').fetchall()
     conn.commit()
     conn.close()
 
