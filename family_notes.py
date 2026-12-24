@@ -2,12 +2,13 @@
 from contextlib import closing
 import hashlib
 import re
+import uuid
 from io import BytesIO
 
 from PIL import Image, ImageOps
 from difflib import unified_diff
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, g, jsonify, request
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
 
 import config
@@ -16,7 +17,93 @@ import models
 api = Blueprint('families', __name__)
 LIMIT = 100_000
 IMAGE_REF = re.compile(r'/api/family-note/images/([0-9a-f]{32})(?![0-9a-f])')
+UPLOAD_IMAGE_KEY = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+RAW_UPLOAD_IMAGE_REF = re.compile(r'upload://([^\s)\]>]*)')
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
+IMAGE_MIME_EXTENSIONS = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp'}
+IMAGE_RESPONSE_HEADERS = {
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+}
+
+
+def decode_image(file):
+    raw = file.read(MAX_IMAGE_BYTES + 1)
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise BadRequest('单张图片不能超过 12 MB')
+    try:
+        with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'WEBP')) as image:
+            if image.width * image.height > 12_000_000 or getattr(image, 'is_animated', False):
+                raise BadRequest('仅支持不超过 1200 万像素的静态图片')
+            fmt = image.format
+            rendered = ImageOps.exif_transpose(image)
+            if fmt == 'PNG':
+                if 'transparency' in rendered.info:
+                    rendered = rendered.convert('RGBA')
+                options = dict(optimize=True)
+            elif fmt == 'WEBP':
+                options = dict(quality=90, method=4)
+            else:
+                if rendered.mode not in ('RGB', 'L'):
+                    rendered = rendered.convert('RGB')
+                options = dict(quality=90, optimize=True)
+            rendered.info.clear()
+            output = BytesIO()
+            rendered.save(output, format=fmt, **options)
+    except (Image.DecompressionBombError, OSError, SyntaxError, ValueError, EOFError) as exc:
+        raise BadRequest('请上传有效的 PNG、JPEG 或 WebP 图片') from exc
+    if output.tell() > MAX_IMAGE_BYTES:
+        raise BadRequest('转换后单张图片不能超过 12 MB')
+    return 'image/' + fmt.lower(), output.getvalue()
+
+
+def clean_image_filename(filename, key, mime):
+    raw = filename if isinstance(filename, str) else ''
+    name = re.sub(r'[\x00-\x1f\x7f]', '', raw.replace('\\', '/').split('/')[-1]).strip()
+    if name in ('', '.', '..'):
+        return key + IMAGE_MIME_EXTENSIONS.get(mime, '')
+    return name[:120]
+
+
+def stage_proposal_images(files, new_text, family):
+    """Validate and re-encode 1-8 external proposal images, rewriting upload://<key> refs."""
+    validate(new_text)
+    if not files or len(files) > 8:
+        raise BadRequest('请一次附带 1 至 8 张新图片')
+    raw_refs = RAW_UPLOAD_IMAGE_REF.findall(new_text)
+    refs = set()
+    for ref in raw_refs:
+        if not UPLOAD_IMAGE_KEY.fullmatch(ref) or ref == 'payload':
+            raise BadRequest('图片占位符格式无效，仅允许字母、数字、点、下划线和连字符')
+        refs.add(ref)
+    seen = set()
+    ordered = []
+    for key, file in files:
+        if not UPLOAD_IMAGE_KEY.fullmatch(key) or key == 'payload' or key in seen or key not in refs:
+            raise BadRequest('上传的图片字段名无效、重复或未在正文中引用')
+        seen.add(key)
+        ordered.append((key, file))
+    if seen != refs:
+        raise BadRequest('正文中的 upload:// 图片引用缺少对应的上传文件')
+    staged = []
+    mapping = {}
+    for key, file in ordered:
+        mime, data = decode_image(file)
+        image_id = uuid.uuid4().hex
+        mapping[key] = image_id
+        staged.append({
+            'id': image_id,
+            'key': key,
+            'family': family,
+            'filename': clean_image_filename(getattr(file, 'filename', ''), key, mime),
+            'mime': mime,
+            'data': data,
+            'size': len(data),
+        })
+    rewritten = RAW_UPLOAD_IMAGE_REF.sub(lambda m: f'/api/family-note/images/{mapping[m.group(1)]}', new_text)
+    validate(rewritten)
+    return rewritten, staged
 
 
 def uploaded_images():
@@ -30,46 +117,24 @@ def uploaded_images():
     for key, file in files:
         if key not in refs or key in images:
             raise BadRequest('图片引用无效或重复')
-        raw = file.read(MAX_IMAGE_BYTES + 1)
-        if len(raw) > MAX_IMAGE_BYTES:
-            raise BadRequest('单张图片不能超过 12 MB')
-        try:
-            with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'WEBP')) as image:
-                if image.width * image.height > 12_000_000 or getattr(image, 'is_animated', False):
-                    raise BadRequest('仅支持不超过 1200 万像素的静态图片')
-                fmt = image.format
-                rendered = ImageOps.exif_transpose(image)
-                if fmt == 'PNG':
-                    if 'transparency' in rendered.info:
-                        rendered = rendered.convert('RGBA')
-                    options = dict(optimize=True)
-                elif fmt == 'WEBP':
-                    options = dict(quality=90, method=4)
-                else:
-                    if rendered.mode not in ('RGB', 'L'):
-                        rendered = rendered.convert('RGB')
-                    options = dict(quality=90, optimize=True)
-                rendered.info.clear()
-                output = BytesIO()
-                rendered.save(output, format=fmt, **options)
-        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError, EOFError) as exc:
-            raise BadRequest('请上传有效的 PNG、JPEG 或 WebP 图片') from exc
-        if output.tell() > MAX_IMAGE_BYTES:
-            raise BadRequest('转换后单张图片不能超过 12 MB')
-        images[key] = ('image/' + fmt.lower(), output.getvalue())
+        images[key] = decode_image(file)
     return content, images
 
 
 @api.get('/api/family-note/images/<image_id>')
 def image(image_id):
     with closing(models.get_db()) as conn:
-        row = conn.execute('SELECT mime, data FROM family_images WHERE id=?', (image_id,)).fetchone()
+        row = conn.execute('SELECT family, mime, data FROM family_images WHERE id=?', (image_id,)).fetchone()
+        if row is not None and g.get('read_only_token'):
+            latest = conn.execute(
+                'SELECT content FROM family_versions WHERE family=? ORDER BY id DESC LIMIT 1',
+                (row['family'],),
+            ).fetchone()
+            if latest is None or image_id not in set(IMAGE_REF.findall(latest['content'])):
+                row = None
     if row is None:
         raise NotFound('图片不存在')
-    return Response(row['data'], mimetype=row['mime'], headers={
-        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; sandbox",
-    })
+    return Response(row['data'], mimetype=row['mime'], headers=IMAGE_RESPONSE_HEADERS)
 
 
 def validate(content):
@@ -92,8 +157,10 @@ def digest(name, revision):
     return hashlib.sha256(f'{name}:{revision}'.encode()).hexdigest()
 
 
-def validate_images(conn, name, content):
+def validate_images(conn, name, content, allowed_ids=()):
     for key in set(IMAGE_REF.findall(content)):
+        if key in allowed_ids:
+            continue
         if not conn.execute('SELECT 1 FROM family_images WHERE id=? AND family=?', (key, name)).fetchone():
             raise BadRequest('图片不属于当前研究记录或已失效')
 

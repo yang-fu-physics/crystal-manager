@@ -44,6 +44,7 @@ READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 | --- | --- |
 | `GET /api/families` | 所有体系，包括零样品的研究记录，每项含 `name`、`count` 和 `version` |
 | `GET /api/families/<体系名>` | 当前正文 `content` 与版本信息，未建记录的已知体系返回空正文，未知体系返回 404 |
+| `GET /api/family-note/images/<图片 ID>` | 下载当前研究记录正文中引用的独立插图（仅限当前版本已引用插图；未确认暂存图与仅存于历史版本的插图返回 404） |
 | `GET /api/samples?q=关键词` | 搜索已保存样品，可搜索编号、产物、结果、生长流程、方法、备注、体系、母体化合物、掺杂和标签，省略 `q` 不限制关键词 |
 | `GET /api/samples/<编号>` | 样品详情和附件元数据，每条附件记录提供相对本站的 `download_url` |
 | `GET /api/samples/<编号>/attachments/<类别>/<附件 ID>` | 以原文件名下载样品附件。类别与详情里的分组一致，包括 `photos`、`edx_images`、`xrd_images`、`data_files` 和 `other_files` |
@@ -58,7 +59,7 @@ AI 读取、内置提案和外部 `POST /api/proposals` 支持 `family`、`paren
 
 AI 搜索每页返回 20 条摘要，`total`、`status_counts`、`undecided` 和 `success_rate` 均按全部命中样品计算。状态键 0 到 4 依次为失败、成功、待定、生长中、生长完成。后三种计为未判定。成功率为成功数除以成功与失败数之和，取值 0 到 1，没有已判定样品时为 `null`。
 
-升级后，已有的只读令牌可读取体系列表及当前研究记录，不能读取历史版本。上述接口也接受 `HEAD`。已启用的只读令牌在升级后即可下载样品附件，包括 `.dat`、CSV、PDF 和图片。下载时用同一令牌请求详情返回的 `download_url`。样品、类别或附件 ID 不匹配，或原文件已缺失时返回 `404`。其他路径及写入方法返回 `403`，包括聊天、导出和直接访问 `/uploads/`。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
+升级后，已有的只读令牌可读取体系列表、当前研究记录及当前正文引用的独立插图，不能读取历史版本或仅存于历史版本的插图。上述接口也接受 `HEAD`。已启用的只读令牌在升级后即可下载样品附件，包括 `.dat`、CSV、PDF 和图片。下载时用同一令牌请求详情返回的 `download_url`。样品、类别或附件 ID 不匹配，或原文件已缺失时返回 `404`。其他路径及写入方法返回 `403`，包括聊天、待确认暂存插图预览、导出和直接访问 `/uploads/`。Bearer 令牌无效、配置类型错误或功能关闭时返回 `401`。带有 Bearer 请求头的请求始终按令牌校验和限权，包括同时带有网页登录 Cookie 的请求。
 
 `Basic` 等其他认证 scheme 沿用网页的密码登录与 Cookie 验证，兼容前置 HTTP Basic Auth 反向代理透传的 `Authorization` 头。反向代理负责验证 Basic 凭据，样品 API 仍需网页登录。只读响应中的附件元数据包含 ID、文件名、上传时间、EDX 识别数据和排序等字段。
 
@@ -85,7 +86,7 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
 
 在服务器运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`，用新生成的值设置 `config.py` 中的 `READ_WRITE_API_TOKEN`，然后重启服务。不要复用登录密码、模型密钥或只读令牌。空值或未配置时关闭。两把令牌相同时仅有读取权限。读写令牌可单独启用。
 
-读写令牌具有上节列出的全部读取能力，另外允许 `POST /api/proposals`。外部 AI 或脚本直接提交结构化 JSON，服务器无需调用模型。不能直接保存、删除、上传、合并、查看会话、确认或撤销，即使同一请求附带登录 Cookie。
+读写令牌具有上节列出的全部读取能力，另外允许 `POST /api/proposals`。外部 AI 或脚本直接提交结构化 JSON（或随研究记录提案以 `multipart/form-data` 上传 1–8 张独立插图），服务器无需调用模型。不能直接保存、删除、上传样品附件、合并、查看会话或待确认暂存插图、确认或撤销，即使同一请求附带登录 Cookie。
 
 ### 样品
 
@@ -112,6 +113,17 @@ curl 'https://your-domain.example/api/proposals' \
 ```
 
 支持 `create`、`append`、`rewrite` 和 `replace`。局部替换还需要唯一匹配的 `old_text`。版本不匹配时返回 409。
+
+如需同时上传独立插图，可使用 `multipart/form-data` 提交文本字段 `payload`（上述 JSON）及 1–8 个图片文件字段（静态 PNG / JPEG / WebP，单张 ≤ 12 MB、≤ 1200 万像素，总请求 ≤ 100 MB），并在 `family_note.new_text` 中用 `upload://<字段名>` 引用，例如：
+
+```bash
+curl 'https://your-domain.example/api/proposals' \
+  -H "Authorization: Bearer $CRYSTAL_WRITE_TOKEN" \
+  -F 'payload={"family_note":{"family":"NiBiTe","version":"替换为读到的版本哈希","operation":"append","new_text":"![相图](upload://fig1)"}}' \
+  -F 'fig1=@phase.png'
+```
+
+服务端验证并重编码每张图片、分配全新 32 位随机 ID 并将 `upload://<字段名>` 替换为 `/api/family-note/images/<id>`，先存入暂存表 `proposal_images`。在网页置顶审核卡片中，已登录操作者可通过 `/api/chat/proposal-images/<id>` 预览全部待上传插图；确认保存时插图与正文在同一事务内原子写入 `family_images` 和 `family_versions` 并清理暂存副本；取消或 30 分钟过期后自动清理。确认前外部令牌无法下载暂存插图。
 
 ### 人工审核
 
@@ -224,6 +236,7 @@ curl 'https://your-domain.example/api/proposals' \
 | `GET /api/chat/conversations/<id>` | 恢复对话和操作卡片状态。外部审核会话可用 `?batch=<batch_id>` 定位批次，用返回的 `older`、`newer` 值翻页 |
 | `DELETE /api/chat/conversations/<id>` | 按 JSON 中的 `revision` 校验版本，删除共享会话、卡片和聊天上传图片，需登录。外部审核会话不可删除 |
 | `GET /api/chat/images/<id>` | 读取已保存的聊天图片 JPEG 副本，需登录 |
+| `GET /api/chat/proposal-images/<id>` | 预览待确认外部研究记录提案中的暂存插图（仅限登录网页且未过期） |
 | `POST /api/chat` | 提交会话编号、版本及本次用户消息。图片使用 multipart 的 `images` 字段。设置 `Accept: application/x-ndjson` 可接收流式回复 |
 | `POST /api/chat/cancel` | 持久取消待确认方案，不写样品 |
 | `POST /api/chat/confirm` | 需登录；校验签名、会话、有效期和样品版本后保存 |

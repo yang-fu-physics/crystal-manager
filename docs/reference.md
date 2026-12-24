@@ -31,9 +31,9 @@
 
 - **入口与联动**：侧栏选中具体体系后点击「体系研究记录」，或点击样品表单中材料体系旁的书本图标。顶部汇总按整个体系统计；母体与掺杂筛选与侧栏和两行非失败样品快捷区双向联动，掺杂计数随当前母体变化；正文、版本历史、插图和 AI 的 `selected_family` 始终由整个体系共享。每行默认显示最新 6 个样品（手机端 4 个），优先按烧制开始时间排序，未填写时按创建时间排序。
 - **编辑、同步滚动与 AI 辅助**：支持最多 100,000 字符的 Markdown，使用 `[[H035]]` 链接样品、美元符号写 KaTeX 公式、`- [ ]` 写只读待办项（缺失样品编号显示为灰色）。分栏模式默认开启「同步滚动」并按浏览器记住偏好。保存需显式点击；「导出 MD」下载已保存原文。AI 助手可读取已保存正文并提出逐行差异提案，经人工确认后写入，30 分钟内且正文未再变化时可撤销。
-- **独立插图与空间管理**：在源码或分栏编辑区点击「插入图片」或直接粘贴截图，单次保存最多新增 8 张静态 PNG / JPEG / WebP（每张 ≤ 12 MB、≤ 1200 万像素），服务端解码剥离元数据并重编码后与正文同一事务写入 SQLite。删除正文引用保留旧版本可见；永久删除整份研究记录会同步删除图片。图片仅限已登录网页访问，外部令牌和 AI 仅见 Markdown 引用，不加载外站图片，导出 MD 保留站内相对路径。由于增量备份每次复制整库，请按库体积乘以保留增量份数规划磁盘空间（新库删记录支持增量回收，旧库在备份副本中压缩较大空闲页）。
+- **独立插图与空间管理**：网页源码或分栏编辑区支持点击「插入图片」或直接粘贴截图，外部读写令牌也可通过 `POST /api/proposals`（`multipart/form-data`，正文用 `upload://<key>` 占位符）随研究记录提案上传插图。单次保存或提案最多新增 8 张静态 PNG / JPEG / WebP（每张 ≤ 12 MB、≤ 1200 万像素），服务端解码剥离元数据并重编码后写入 SQLite；外部提案插图先存入暂存表并在网页审核卡片中预览，确认保存后与正文同一事务转入 `family_images`，取消或过期自动清理。删除正文引用保留旧版本可见；永久删除整份研究记录会同步删除图片。外部只读/读写令牌可读取当前研究记录正文中引用的正式插图（历史版本独有插图与未确认暂存图仅限已登录网页访问），不加载外站图片，导出 MD 保留站内相对路径。由于增量备份每次复制整库，请按库体积乘以保留增量份数规划磁盘空间（新库删记录或清理暂存图支持增量回收，旧库在备份副本中压缩较大空闲页）。
 - **版本历史与迁移**：支持查看历史全文、逐行对比当前正文及非破坏性恢复（生成新版本）。体系重命名同步迁移历史与插图；合并将来源正文追加至目标正文并保留双方历史与插图（并发修改或拼接超长将取消整笔操作）。移走全部样品后仍可在「材料体系管理」中打开或显式删除整份记录。
-- **升级提醒**：已有只读令牌升级后亦可读取体系列表及当前研究记录正文（含零样品体系），历史版本与独立插图仅供已登录网页访问；使用外部聊天服务时，模型会收到当前选中体系名及工具读取的正文。
+- **升级提醒**：已有只读/读写令牌升级后亦可读取体系列表、当前研究记录正文（含零样品体系）及当前正文引用的独立插图，历史版本及历史独有插图仅供已登录网页访问；使用外部聊天服务时，模型会收到当前选中体系名及工具读取的正文。
 
 ## 5. 元素质量计算公式
 
@@ -53,7 +53,7 @@ $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 | POST | `/api/families/parents/rename` | 重命名或合并指定体系内的母体化合物（仅限网页登录） |
 | GET, PUT, DELETE | `/api/family-note?name=<family>` | 读取、保存（JSON 或最多 8 张新图的 multipart）或删除零样品体系研究记录（`PUT` 和 `DELETE` 均须在 `If-Match` 携带当前记录 `ETag`；仅限网页登录） |
 | GET | `/api/family-note/history?name=<family>[&id=<version_id>]` | 查询研究记录版本历史；追加 `&id=<version_id>` 并在 `If-Match` 携带当前记录 `ETag` 可查看逐行差异（仅限网页登录） |
-| GET | `/api/family-note/images/<image_id>` | 读取体系研究记录独立插图（仅限网页登录） |
+| GET | `/api/family-note/images/<image_id>` | 读取体系研究记录独立插图（网页登录可读取全部含历史版本；`READ_ONLY_API_TOKEN` 或 `READ_WRITE_API_TOKEN` 仅可读取当前正文引用的插图） |
 | GET | `/api/samples` | 样品列表与组合筛选（`q`、`family`、`parent_compound`、`dopant`、`tag`、`sort`；支持 `READ_ONLY_API_TOKEN` 或 `READ_WRITE_API_TOKEN`） |
 | POST | `/api/samples` | 新建样品 |
 | GET | `/api/samples/<id>` | 样品详情与附件元数据（支持 `READ_ONLY_API_TOKEN` 或 `READ_WRITE_API_TOKEN`） |
@@ -61,7 +61,7 @@ $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 | PUT | `/api/samples/<id>` | 更新样品（支持 `If-Match` 乐观锁校验） |
 | DELETE | `/api/samples/<id>` | 删除样品 |
 | POST | `/api/samples/reorder` | 更新样品排序 |
-| POST | `/api/proposals` | 提交待人工逐卡确认的样品或研究记录方案（仅限 `READ_WRITE_API_TOKEN`；返回 HTTP 202 `pending` + `batch_id` + `review_url`） |
+| POST | `/api/proposals` | 提交待人工逐卡确认的样品或研究记录方案（仅限 `READ_WRITE_API_TOKEN`；支持 JSON，或研究记录附带 1–8 张插图的 multipart；返回 HTTP 202 `pending` + `batch_id` + `review_url`） |
 | GET, POST | `/api/samples/export?lang=zh` | 按语言导出全部样品（`GET`）或勾选样品（`POST` `sample_ids`）为 CSV（`lang=zh` 或 `lang=en`） |
 | GET, POST | `/api/samples/export_pptx?lang=zh` | 按语言导出全部样品（`GET`）或勾选样品（`POST` `sample_ids`）为 PPTX（`lang=zh` 或 `lang=en`） |
 | GET | `/api/samples/<id>/export_word?lang=zh` | 按语言导出单一样品报告为 Word（`.docx`） |
@@ -104,9 +104,9 @@ $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 
 - **Navigation & linked filters**: Open **Family journal** from the sidebar or the book icon beside a sample's family. Summary counts cover the entire family; parent and dopant filters stay synchronized with the sidebar and both non-failed shortcut rows (dopant counts follow the selected parent). Journal content, version history, images, and AI `selected_family` remain shared across the family. Each shortcut row shows the latest 6 samples (4 on phones), ordered by sintering start or creation time.
 - **Editing, sync scrolling & AI edits**: Supports up to 100,000 characters of Markdown, `[[H035]]` sample links (missing IDs appear disabled), KaTeX formulas (`$` / `$$`), and read-only `- [ ]` tasks. Split view enables **Sync scrolling** by default and saves the preference in the browser. Save explicitly; **Export MD** downloads saved Markdown source. The AI assistant proposes line-diff edits requiring confirmation, with 30-minute undo while unchanged.
-- **Independent journal images**: Insert or paste up to 8 new still PNG, JPEG, or WebP images per save (≤ 12 MB and ≤ 12 MP each). Images are decoded, stripped of metadata, re-encoded, and stored atomically with the version in SQLite. Removing a reference preserves older versions; permanently deleting a journal deletes its images too. Image requests require a signed-in browser session (external tokens and AI receive only Markdown references; remote images are never loaded; exported MD keeps site-relative links). Because every incremental backup copies the full database, plan storage for database size × retained snapshots (new databases reclaim freed pages incrementally; older databases compact substantial free space in the staged backup copy).
+- **Independent journal images**: Insert or paste up to 8 new still PNG, JPEG, or WebP images per save (≤ 12 MB and ≤ 12 MP each) in the web editor, or attach 1–8 images to an external `family_note` proposal via `POST /api/proposals` (`multipart/form-data` using `upload://<key>` placeholders). Images are decoded, stripped of metadata, and re-encoded into SQLite. External proposal images stay staged for web-only review preview (`/api/chat/proposal-images/<id>`), move atomically into `family_images` upon operator confirmation, and are automatically cleaned up on cancel or expiry. Removing a reference preserves older versions; permanently deleting a journal deletes its images too. External tokens can read committed images referenced by the current journal version only (historical-only and unconfirmed staged images remain web-login-only; remote images are never loaded; exported MD keeps site-relative links). Because every incremental backup copies the full database, plan storage for database size × retained snapshots (new databases reclaim freed pages incrementally; older databases compact substantial free space in the staged backup copy).
 - **Version history & migrations**: Inspect past versions, diff against current content, or restore as a new version. Renaming moves history and images; merging appends source text to destination and keeps both histories and images (concurrent edits or oversized merges abort atomically). Zero-sample journals remain manageable and deletable in family management.
-- **Upgrade note**: Existing read-only tokens also read `/api/families` and current journal text (including zero-sample families). Version history and journal images require a signed-in browser session. External chat providers receive the selected family name and journal text fetched via tools.
+- **Upgrade note**: Existing read-only and read-write tokens also read `/api/families`, current journal text (including zero-sample families), and committed images referenced in the current journal. Version history, historical-only images, and pending proposal previews require a signed-in browser session. External chat providers receive the selected family name and journal text fetched via tools.
 
 ### 5. Mass Calculation Formula
 
@@ -126,7 +126,7 @@ The table below covers core sample, classification, research journal, external p
 | POST | `/api/families/parents/rename` | Rename or merge a parent compound within a family (web login only) |
 | GET, PUT, DELETE | `/api/family-note?name=<family>` | Read, save (JSON or multipart with up to 8 new images), or delete a zero-sample journal (`PUT` and `DELETE` require current journal `ETag` in `If-Match`; web login only) |
 | GET | `/api/family-note/history?name=<family>[&id=<version_id>]` | List journal version history; append `&id=<version_id>` with current journal `ETag` in `If-Match` to view a version diff (web login only) |
-| GET | `/api/family-note/images/<image_id>` | Serve an independent journal image (web login only) |
+| GET | `/api/family-note/images/<image_id>` | Serve an independent journal image (web login reads all versions; `READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` reads images referenced by the current journal only) |
 | GET | `/api/samples` | List & filter samples (`q`, `family`, `parent_compound`, `dopant`, `tag`, `sort`; `READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
 | POST | `/api/samples` | Create new sample |
 | GET | `/api/samples/<id>` | Sample details & attachment metadata (`READ_ONLY_API_TOKEN` or `READ_WRITE_API_TOKEN` allowed) |
@@ -134,7 +134,7 @@ The table below covers core sample, classification, research journal, external p
 | PUT | `/api/samples/<id>` | Update sample (with `If-Match` version check) |
 | DELETE | `/api/samples/<id>` | Delete sample |
 | POST | `/api/samples/reorder` | Update sample sorting order |
-| POST | `/api/proposals` | Submit sample or journal write proposals for operator confirmation (`READ_WRITE_API_TOKEN` only; returns HTTP 202 `pending` + `batch_id` + `review_url`) |
+| POST | `/api/proposals` | Submit sample or journal write proposals for operator confirmation (`READ_WRITE_API_TOKEN` only; JSON, or multipart with 1–8 journal images; returns HTTP 202 `pending` + `batch_id` + `review_url`) |
 | GET, POST | `/api/samples/export?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to language-specific CSV (`lang=zh` or `lang=en`) |
 | GET, POST | `/api/samples/export_pptx?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to a language-specific PPTX (`lang=zh` or `lang=en`) |
 | GET | `/api/samples/<id>/export_word?lang=zh` | Export sample to language-specific Word (`.docx`) |

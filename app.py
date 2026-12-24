@@ -133,10 +133,11 @@ def check_login():
         if can_submit and request.method == 'POST' and request.endpoint == 'external_proposals':
             return
         if request.method not in ('GET', 'HEAD') or request.endpoint not in (
-                'list_samples', 'get_sample', 'download_sample_attachment', 'families.index', 'families.detail'):
+                'list_samples', 'get_sample', 'download_sample_attachment',
+                'families.index', 'families.detail', 'families.image'):
             if can_submit:
-                return jsonify(error='读写令牌仅允许只读查询、下载样品附件及通过 POST /api/proposals 提交待确认方案'), 403
-            return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录'), 403
+                return jsonify(error='读写令牌仅允许只读查询、下载样品附件与研究记录插图，及通过 POST /api/proposals 提交待确认方案'), 403
+            return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录与插图'), 403
         g.read_only_token = True
         return
     if request.endpoint == 'external_proposals':
@@ -560,11 +561,26 @@ def _sync_todo(result, before):
 @app.post('/api/proposals')
 def external_proposals():
     """Queue external changes for a signed-in operator. Never return action tokens."""
-    data = request.get_json()
+    multipart = request.mimetype == 'multipart/form-data'
+    if multipart:
+        if set(request.form) != {'payload'} or len(request.form.getlist('payload')) != 1:
+            raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
+        raw_payload = request.form.get('payload', '')
+        if len(raw_payload) > 500_000:
+            raise BadRequest('payload 文本过长')
+        try:
+            data = json.loads(raw_payload)
+        except json.JSONDecodeError as exc:
+            raise BadRequest('payload 必须是有效的 JSON 对象') from exc
+    else:
+        data = request.get_json()
     if not isinstance(data, dict):
         raise BadRequest('请提供样品或研究记录方案')
     conversation_id = chat_history.REVIEW_ID
+    staged = []
     if set(data) == {'operations'}:
+        if multipart:
+            raise BadRequest('仅研究记录方案支持附带独立插图')
         proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
         names = [card['sample_id'] for card in proposals]
     elif set(data) == {'family_note'} and isinstance(data['family_note'], dict):
@@ -578,13 +594,41 @@ def external_proposals():
             current = family_notes.get(conn, family)
         if args.pop('version', None) != current['version']:
             raise Conflict('请先读取该体系最新研究记录并提供 version')
-        proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id)]
+        if multipart:
+            # Check structural args before spending CPU decoding images.
+            if args.keys() - {'operation', 'family', 'old_text', 'new_text'}:
+                raise BadRequest('研究记录方案参数无效')
+            op = args.get('operation')
+            old_text = args.get('old_text')
+            if op == 'replace':
+                if (not isinstance(old_text, str) or not old_text
+                        or current['content'].find(old_text) < 0
+                        or current['content'].find(old_text) != current['content'].rfind(old_text)):
+                    raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
+            elif op in ('append', 'create', 'rewrite') and not old_text:
+                if op == 'create' and current['content']:
+                    raise Conflict('该体系已有正文，请使用局部替换或追加')
+            else:
+                raise BadRequest('无效的研究记录操作')
+            args['new_text'], staged = family_notes.stage_proposal_images(
+                list(request.files.items(multi=True)), args.get('new_text'), family)
+        proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id, staged_images=staged)]
         names = [family]
     else:
         raise BadRequest('请提交 operations 数组或单份 family_note')
-    batch_id = chat_history.append_review(', '.join(names), proposals)
-    response = jsonify(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
-                       batch_id=batch_id, review_url=url_for('index', _anchor=f'review={conversation_id}&batch={batch_id}'))
+    batch_id = chat_history.append_review(', '.join(names), proposals, proposal_images=staged)
+    payload = dict(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
+                   batch_id=batch_id, review_url=url_for('index', _anchor=f'review={conversation_id}&batch={batch_id}'))
+    if staged:
+        payload['images'] = [{
+            'key': img['key'],
+            'id': img['id'],
+            'url': '/api/family-note/images/' + img['id'],
+            'filename': img['filename'],
+            'mime': img['mime'],
+            'size': img['size'],
+        } for img in staged]
+    response = jsonify(payload)
     response.cache_control.no_store = True
     return response, 202
 
@@ -701,6 +745,12 @@ def chat_image(image_id):
     return _protected_file(send_from_directory(root, path.name, mimetype='image/jpeg', max_age=0))
 
 
+@app.route('/api/chat/proposal-images/<image_id>', methods=['GET'])
+def chat_proposal_image(image_id):
+    image = chat_history.get_proposal_image(image_id)
+    return Response(image['data'], mimetype=image['mime'], headers=family_notes.IMAGE_RESPONSE_HEADERS)
+
+
 @app.route('/api/chat/cancel', methods=['POST'])
 def cancel_sample_chat():
     data = request.get_json(silent=True)
@@ -726,11 +776,29 @@ def confirm_sample_chat():
         chat_history.transition(message, 'pending', 'confirming', conn=conn)
         proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
         if proposal.get('kind') == 'family_note':
+            expected_ids = proposal.get('image_ids') or []
+            if expected_ids:
+                staged_rows = conn.execute(
+                    'SELECT id, family, mime, data FROM proposal_images WHERE message_id = ?',
+                    (message['id'],),
+                ).fetchall()
+                by_id = {row['id']: row for row in staged_rows}
+                if set(by_id) != set(expected_ids) or any(row['family'] != proposal['family'] for row in staged_rows):
+                    raise Conflict('待确认的研究记录插图已失效，请重新提交方案')
+                for image_id in expected_ids:
+                    row = by_id[image_id]
+                    if conn.execute('SELECT 1 FROM family_images WHERE id=?', (image_id,)).fetchone():
+                        raise Conflict('图片已存在，请重新提交方案')
+                    conn.execute(
+                        'INSERT INTO family_images(id, family, mime, data) VALUES(?, ?, ?, ?)',
+                        (row['id'], proposal['family'], row['mime'], row['data']),
+                    )
             note = family_notes.save(conn, current, proposal['content'], 'ai', proposal['operation'])
             undo = ai_chat.signer('crystal-chat-undo').dumps(dict(
                 id=uuid.uuid4().hex, kind='family_note', conversation_id=conversation_id,
                 family=note['family'], version=note['version'], before=current['id']))
             revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
+            chat_history.cleanup_proposal_images(conn)
             return jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision)
         values = {'id': proposal['sample_id'], **proposal['changes']}
         creating = proposal['operation'] == 'create'

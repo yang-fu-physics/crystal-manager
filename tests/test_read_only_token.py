@@ -51,7 +51,7 @@ def test_token_cannot_access_other_routes_or_methods(app, read_headers, logged_i
             path = re.sub(r'<[^>]+>', '1', rule.rule)
             methods = rule.methods
             if rule.endpoint in ('list_samples', 'get_sample', 'download_sample_attachment',
-                                 'families.index', 'families.detail'):
+                                 'families.index', 'families.detail', 'families.image'):
                 methods = methods - {'GET', 'HEAD'}
             for method in methods:
                 response = reader.open(path, method=method, headers=read_headers, json={})
@@ -243,3 +243,43 @@ def test_token_reads_current_journal_only(client, app, read_headers):
         assert reader.get('/api/family-note/history?name=中文/A', headers=read_headers).status_code == 403
         assert reader.get('/api/families/missing', headers=read_headers).status_code == 404
         assert reader.post('/api/families/rename', headers=read_headers, json={}).status_code == 403
+
+
+def test_token_reads_current_journal_images_only(client, app, read_headers):
+    from PIL import Image
+
+    key = 'a' * 32
+    img_path = '/api/family-note/images/' + key
+    content = f'![相图]({img_path})'
+    models.create_sample({'id': 'A', 'family': 'NiBiTe'})
+    note_url = '/api/family-note?name=NiBiTe'
+    buf = BytesIO()
+    Image.new('RGB', (16, 12), 'blue').save(buf, 'PNG')
+    buf.seek(0)
+    saved = client.put(note_url, headers={'If-Match': client.get(note_url).headers['ETag']},
+                       data={'content': content, key: (buf, 'phase.png')})
+    assert saved.status_code == 200
+    expected_bytes = client.get(img_path).data
+
+    reader = app.test_client()
+    res = reader.get(img_path, headers=read_headers)
+    assert res.status_code == 200
+    assert res.data == expected_bytes
+    assert res.mimetype == 'image/png'
+    assert res.cache_control.no_store
+    assert res.headers['X-Content-Type-Options'] == 'nosniff'
+    assert 'sandbox' in res.headers['Content-Security-Policy']
+    assert 'Set-Cookie' not in res.headers
+    head = reader.head(img_path, headers=read_headers)
+    assert head.status_code == 200 and head.data == b'' and head.content_length == len(expected_bytes)
+    assert reader.get(img_path).status_code == 401
+    assert reader.get('/api/chat/proposal-images/' + key, headers=read_headers).status_code == 403
+
+    edited = client.put(note_url, headers={'If-Match': saved.headers['ETag']}, json={'content': 'removed image'})
+    assert edited.status_code == 200
+    assert client.get(img_path).status_code == 200
+    assert reader.get(img_path, headers=read_headers).status_code == 404
+
+    restored = client.put(note_url, headers={'If-Match': edited.headers['ETag']}, json={'restore': saved.json['id']})
+    assert restored.status_code == 200
+    assert reader.get(img_path, headers=read_headers).status_code == 200

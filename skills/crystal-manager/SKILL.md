@@ -4,13 +4,15 @@ description: >-
   Interact with Crystal Manager over its external Bearer API. Supports reading
   and filtering samples by keyword, material family, parent compound, tri-state dopants, and
   tags; inspecting sample details; downloading original sample attachments
-  (.dat, CSV, PDF, XRD/EDX/photos); listing families and reading Markdown
-  family research journals; and submitting operator-confirmed write proposals
-  (POST /api/proposals) for creating/updating samples or writing/editing family
-  research journals. Use whenever the user asks to query crystal growth samples,
-  download experimental attachments, organize or classify sample families and
-  dopants, draft or update family research journals, or prepare sample updates
-  via the Crystal Manager API.
+  (.dat, CSV, PDF, XRD/EDX/photos) and current family journal images; listing
+  families and reading Markdown family research journals; and submitting
+  operator-confirmed write proposals (POST /api/proposals) for creating/updating
+  samples or writing/editing family research journals (including uploading 1-8
+  standalone journal illustrations). Use whenever the user asks to query crystal
+  growth samples, download experimental attachments or journal figures, organize
+  or classify sample families and dopants, draft or update family research
+  journals with or without figures, or prepare sample updates via the Crystal
+  Manager API.
 ---
 
 # Crystal Manager External API Skill
@@ -32,12 +34,12 @@ description: >-
 | 变量 | 用途 | 权限范围 |
 | :--- | :--- | :--- |
 | `CRYSTAL_MANAGER_URL` | 服务根地址（默认强制 `https://`，不含末尾 `/`），例如 `https://your-domain.example` | 必填（仅可信本地调试可显式传 `--allow-http`） |
-| `CRYSTAL_READ_TOKEN`（或 `CRYSTAL_READ_TOKEN_FILE`） | 只读令牌（对应服务端 `READ_ONLY_API_TOKEN`） | `GET`/`HEAD`：样品列表/筛选、单样品详情、附件原件下载、体系列表、当前体系研究记录 |
-| `CRYSTAL_WRITE_TOKEN`（或 `CRYSTAL_WRITE_TOKEN_FILE`） | 独立读写令牌（对应服务端 `READ_WRITE_API_TOKEN`） | 以上全部只读接口 **+ `POST /api/proposals`**（仅提交待审核提案） |
+| `CRYSTAL_READ_TOKEN`（或 `CRYSTAL_READ_TOKEN_FILE`） | 只读令牌（对应服务端 `READ_ONLY_API_TOKEN`） | `GET`/`HEAD`：样品列表/筛选、单样品详情、附件原件下载、体系列表、当前体系研究记录及当前正文引用的研究记录插图 |
+| `CRYSTAL_WRITE_TOKEN`（或 `CRYSTAL_WRITE_TOKEN_FILE`） | 独立读写令牌（对应服务端 `READ_WRITE_API_TOKEN`） | 以上全部只读接口 **+ `POST /api/proposals`**（仅提交待审核提案，含研究记录独立插图） |
 
 **安全与权限铁律**：
 - **禁止自动跟随 HTTP 重定向**，且默认强制 HTTPS，防止 `Authorization` 请求头因重定向或明文传输泄露。
-- **严禁操作（均返回 `403`）**：直接写/删样品、直接写/删体系研究记录、读取研究记录历史版本、体系或母体重命名/合并（`POST /api/families/rename`、`POST /api/families/parents/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX、上传附件（即使附带网页 Cookie 也一样 `403`）。
+- **严禁操作（均返回 `403`）**：直接写/删样品、直接写/删体系研究记录、读取研究记录历史版本、读取待审核暂存插图（`/api/chat/proposal-images/*`）、体系或母体重命名/合并（`POST /api/families/rename`、`POST /api/families/parents/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX、上传样品附件（即使附带网页 Cookie 也一样 `403`）。仅当前研究记录正文中引用的独立插图允许令牌下载；历史版本独有插图返回 `404`。
 - 若服务端把 `READ_WRITE_API_TOKEN` 设成了与 `READ_ONLY_API_TOKEN` 相同的值，服务端强制维持只读权限，不会升级。
 - 遇到 `403` 或超出令牌权限的需求，**明确引导用户在网页端操作**，切勿绕过。
 
@@ -61,11 +63,15 @@ python3 scripts/crystal_api.py sample DEMO-001
 python3 scripts/crystal_api.py families
 python3 scripts/crystal_api.py journal FeSe
 
-# 4. 下载附件原件（默认拒绝覆盖已有文件，需覆盖时显式传 --force）
+# 4. 下载样品附件原件或当前研究记录插图（默认拒绝覆盖已有文件，需覆盖时显式传 --force）
 python3 scripts/crystal_api.py download --url "/api/samples/DEMO-001/attachments/data_files/12" --out ./DEMO-001.dat
+python3 scripts/crystal_api.py download --journal-image 0123456789abcdef0123456789abcdef --out ./figure.png
 
 # 5. 提交写入提案（强制使用读写令牌；支持带 BOM 或无 BOM 的 UTF-8 JSON 文件）
 python3 scripts/crystal_api.py propose --file ./proposal.json
+
+# 6. 提交附带独立插图的研究记录提案（new_text 中写 ![说明](upload://fig1)，通过 --image 绑定 1-8 张静态 PNG/JPEG/WebP）
+python3 scripts/crystal_api.py propose --file ./journal_proposal.json --image fig1=./phase_diagram.png
 ```
 
 ---
@@ -90,6 +96,7 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
    - 提交前**必先读取 `GET /api/families/<name>` 拿到最新 `version`** 并写入 `family_note.version`（空正文同样有 `version`）。
    - `operation` ∈ `create`（仅空正文）、`append`（自动分段）、`replace`（`old_text` 必须字面唯一匹配 1 次）、`rewrite`（整篇重写）。
    - 最终正文 ≤ **100,000** 字符且必须发生变化；Markdown 中用 `[[精确样品编号]]` 链接样品、`$...$`/`$$...$$` 写公式、`- [ ]` 写只读任务，禁用原始 HTML。
+   - **独立插图上传**：`family_note` 支持以 `multipart/form-data`（`payload` JSON + 1–8 个文件字段）随提案上传静态 PNG / JPEG / WebP（单张 ≤ 12 MB、≤ 1200 万像素，整笔 ≤ 100 MB）；正文用 `![说明](upload://<key>)` 引用对应文件字段名，服务端自动重编码并替换为随机 32 位图片 ID。图片先暂存供网页审核预览，确认后随正文原子落库，取消或过期自动清理。修改正文时保留已有 `/api/family-note/images/<id>` 引用，严禁编造或跨体系引用图片 ID。
 
 ---
 

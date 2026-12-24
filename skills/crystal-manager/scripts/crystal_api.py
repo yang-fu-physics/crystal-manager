@@ -11,15 +11,22 @@ Environment variables:
 
 import argparse
 import json
+import mimetypes
 import os
 from pathlib import Path
+import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 
 COLLECTIONS = ("photos", "edx_images", "xrd_images", "data_files", "other_files")
+JOURNAL_IMAGE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+UPLOAD_IMAGE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+RAW_UPLOAD_IMAGE_REF_RE = re.compile(r"upload://([^\s)\]>]*)")
+MAX_JOURNAL_IMAGE_BYTES = 12 * 1024 * 1024
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -222,10 +229,89 @@ def resolve_same_origin(base, target):
     return base + rel
 
 
-def http_call(url, token, method="GET", body=None, timeout=30, out_file=None, force=False):
+def encode_multipart_proposal(raw_json, image_specs):
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Invalid JSON proposal: {exc}") from exc
+    if not isinstance(parsed, dict) or set(parsed) != {"family_note"} or not isinstance(parsed["family_note"], dict):
+        raise SystemExit("--image can only be used with a family_note proposal.")
+    if not 1 <= len(image_specs) <= 8:
+        raise SystemExit("Attach between 1 and 8 images per proposal.")
+    new_text = parsed["family_note"].get("new_text")
+    if not isinstance(new_text, str):
+        raise SystemExit("family_note.new_text must be a string when attaching images.")
+
+    refs = set()
+    for ref in RAW_UPLOAD_IMAGE_REF_RE.findall(new_text):
+        if not UPLOAD_IMAGE_KEY_RE.fullmatch(ref) or ref == "payload":
+            raise SystemExit(f"Invalid upload:// image placeholder key: {ref!r}")
+        refs.add(ref)
+
+    files = []
+    seen = set()
+    for spec in image_specs:
+        if "=" not in spec:
+            raise SystemExit("Each --image argument must use KEY=PATH format.")
+        key, path_str = spec.split("=", 1)
+        key = key.strip()
+        if not UPLOAD_IMAGE_KEY_RE.fullmatch(key) or key == "payload":
+            raise SystemExit(f"Invalid image key {key!r} (use 1-64 ASCII letters, digits, '.', '_', or '-').")
+        if key in seen:
+            raise SystemExit(f"Duplicate --image key: {key!r}")
+        if key not in refs:
+            raise SystemExit(f"Image key {key!r} is not referenced via upload://{key} in family_note.new_text.")
+        seen.add(key)
+
+        path = Path(path_str).expanduser()
+        try:
+            if not path.is_file():
+                raise SystemExit(f"Image file not found for key {key!r}.")
+            size = path.stat().st_size
+            if size > MAX_JOURNAL_IMAGE_BYTES:
+                raise SystemExit(f"Image for key {key!r} exceeds the 12 MB per-image limit.")
+            data = path.read_bytes()
+        except OSError as exc:
+            raise SystemExit(f"Cannot read image for key {key!r} ({type(exc).__name__}).") from None
+        if len(data) > MAX_JOURNAL_IMAGE_BYTES:
+            raise SystemExit(f"Image for key {key!r} exceeds the 12 MB per-image limit.")
+        clean_name = re.sub(r'[\x00-\x1f\x7f"\\]', "", path.name).strip() or f"{key}.bin"
+        mime = mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
+        files.append((key, clean_name, mime, data))
+
+    missing = sorted(refs - seen)
+    if missing:
+        raise SystemExit(f"Missing --image file(s) for upload:// reference(s): {', '.join(missing)}")
+
+    boundary = "crystal-" + uuid.uuid4().hex
+    boundary_bytes = boundary.encode("ascii")
+    parts = [
+        b"--" + boundary_bytes + b"\r\n"
+        b'Content-Disposition: form-data; name="payload"\r\n'
+        b"Content-Type: application/json; charset=utf-8\r\n\r\n"
+        + raw_json.encode("utf-8") + b"\r\n"
+    ]
+    for key, filename, mime, data in files:
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or f"{key}.bin"
+        if ascii_name == filename:
+            disp = f'form-data; name="{key}"; filename="{ascii_name}"'
+        else:
+            encoded = urllib.parse.quote(filename, safe="")
+            disp = f"form-data; name=\"{key}\"; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
+        parts.append(
+            b"--" + boundary_bytes + b"\r\n"
+            + f"Content-Disposition: {disp}\r\n".encode("ascii")
+            + f"Content-Type: {mime}\r\n\r\n".encode("ascii")
+            + data + b"\r\n"
+        )
+    parts.append(b"--" + boundary_bytes + b"--\r\n")
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def http_call(url, token, method="GET", body=None, content_type=None, timeout=30, out_file=None, force=False):
     headers = {}
     if body is not None:
-        headers["Content-Type"] = "application/json; charset=utf-8"
+        headers["Content-Type"] = content_type or "application/json; charset=utf-8"
         headers["Accept"] = "application/json"
     elif out_file is None:
         headers["Accept"] = "application/json"
@@ -278,8 +364,9 @@ def http_call(url, token, method="GET", body=None, timeout=30, out_file=None, fo
             400: "Invalid parameters, schema violation, or limit exceeded",
             401: "Invalid, missing, expired, or disabled API token",
             403: "Forbidden under current API token; check token scope or use web UI",
-            404: "Sample, family, or attachment not found",
+            404: "Sample, family, attachment, or journal image not found",
             409: "Conflict: duplicate ID or stale family journal version",
+            413: "Request body exceeds server upload size limit (100 MB)",
         }
         hint = hints.get(exc.code, "")
         suffix = f" ({hint})" if hint else ""
@@ -318,9 +405,10 @@ def build_parser():
     p_journal = sub.add_parser("journal", help="Read current Markdown research journal for a family")
     p_journal.add_argument("family")
 
-    p_dl = sub.add_parser("download", help="Download an original sample attachment")
-    p_dl.add_argument("--url", help="Relative download_url returned by GET /api/samples/<id>")
-    p_dl.add_argument("--sample", help="Sample ID (alternative to --url)")
+    p_dl = sub.add_parser("download", help="Download a sample attachment or current family journal image")
+    p_dl.add_argument("--url", help="Relative download_url or /api/family-note/images/<id> path")
+    p_dl.add_argument("--journal-image", help="32-hex standalone journal image ID from current family journal")
+    p_dl.add_argument("--sample", help="Sample ID (alternative to --url / --journal-image)")
     p_dl.add_argument("--collection", choices=COLLECTIONS, help="Attachment collection")
     p_dl.add_argument("--attachment", type=int, help="Attachment integer ID")
     p_dl.add_argument("--out", required=True, help="Output file path")
@@ -330,6 +418,13 @@ def build_parser():
     group = p_prop.add_mutually_exclusive_group(required=True)
     group.add_argument("--file", help="Path to UTF-8 JSON proposal file (BOM allowed)")
     group.add_argument("--stdin", action="store_true", help="Read UTF-8 JSON proposal from stdin (BOM allowed)")
+    p_prop.add_argument(
+        "--image",
+        action="append",
+        default=[],
+        metavar="KEY=PATH",
+        help="Attach a standalone journal image (1-8 static PNG/JPEG/WebP, <=12 MB each) matching upload://KEY in family_note.new_text",
+    )
 
     return parser
 
@@ -392,13 +487,22 @@ def main():
 
     if args.command == "download":
         token, _ = require_token("read")
+        has_sample_ref = any((args.sample, args.collection, args.attachment is not None))
+        modes = sum((bool(args.url), bool(args.journal_image), has_sample_ref))
+        if modes != 1:
+            raise SystemExit("Provide exactly one of --url, --journal-image, or --sample/--collection/--attachment.")
         if args.url:
             target_url = resolve_same_origin(base, args.url)
+        elif args.journal_image:
+            image_id = args.journal_image.strip()
+            if not JOURNAL_IMAGE_ID_RE.fullmatch(image_id):
+                raise SystemExit("Invalid --journal-image ID (expected 32 lowercase hex characters).")
+            target_url = f"{base}/api/family-note/images/{image_id}"
         elif args.sample and args.collection and args.attachment:
             sid = urllib.parse.quote(args.sample.strip(), safe="")
             target_url = f"{base}/api/samples/{sid}/attachments/{args.collection}/{args.attachment}"
         else:
-            raise SystemExit("Provide either --url or all of --sample, --collection, and --attachment.")
+            raise SystemExit("When downloading a sample attachment, provide all of --sample, --collection, and --attachment.")
         http_call(target_url, token, timeout=args.timeout, out_file=args.out, force=args.force)
         return
 
@@ -413,6 +517,17 @@ def main():
                 raise SystemExit("Proposal file must be UTF-8 encoded.") from None
             except OSError as exc:
                 raise SystemExit(f"Cannot read proposal file ({type(exc).__name__}).") from None
+        if args.image:
+            body, content_type = encode_multipart_proposal(raw, args.image)
+            http_call(
+                f"{base}/api/proposals",
+                token,
+                method="POST",
+                body=body,
+                content_type=content_type,
+                timeout=args.timeout,
+            )
+            return
         try:
             json.loads(raw)
         except json.JSONDecodeError as exc:

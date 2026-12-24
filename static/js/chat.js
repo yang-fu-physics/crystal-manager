@@ -22,6 +22,7 @@ const chatCopy = {
         examples: ['列出最近的样品', '解读当前样品的 EDX 图片', '将 CG-001、CG-002 的烧制耗时改为 72 小时'],
         user: '你', assistant: '助手', thinking: '正在读取样品并生成回复…', saving: '正在保存已确认的变更…',
         create: '待确认：新建样品 ', update: '待确认：修改样品 ', before: '修改前', after: '修改后',
+        proposalImages: '待上传插图', savedImages: '已保存插图', discardedImages: '未保存插图',
         confirm: '确认保存', cancel: '取消', pending: '尚未保存 · 方案 30 分钟内有效',
         cancelled: '已取消，未保存。', replaced: '已由后续消息替代，未保存。',
         saved: '已保存，30 分钟内可撤销。样品列表已刷新，当前表单草稿保留。重新点击样品可查看已保存数据。',
@@ -57,6 +58,7 @@ const chatCopy = {
         examples: ['List recent samples', 'Interpret this sample’s saved EDX images', 'Change sintering duration to 72 hours for CG-001 and CG-002'],
         user: 'You', assistant: 'Assistant', thinking: 'Reading samples and preparing a reply…', saving: 'Saving your confirmed changes…',
         create: 'Confirm new sample: ', update: 'Confirm sample update: ', before: 'Before', after: 'After',
+        proposalImages: 'Proposed images', savedImages: 'Saved images', discardedImages: 'Unsaved images',
         confirm: 'Confirm save', cancel: 'Cancel', pending: 'Not saved · Proposal expires in 30 minutes',
         cancelled: 'Cancelled. Nothing saved.', replaced: 'Superseded by your next message. Nothing saved.',
         saved: 'Saved. Undo is available for 30 minutes. The sample list was refreshed; your form draft was preserved. Select the sample again to view saved data.',
@@ -418,6 +420,47 @@ function updateChatProposal(message, state, data) {
     chatMessages.querySelector(`[data-message-id="${message.id}"]`).replaceWith(chatProposalCard(message));
     chatMessages.scrollTop = scrollTop;
 }
+function formatChatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function chatProposalImages(message) {
+    const images = message.proposal?.images;
+    if (!images?.length) return null;
+    const prefix = message.state === 'pending' && message.can_confirm
+        ? '/api/chat/proposal-images/'
+        : (message.state === 'saved' || message.state === 'undone' ? '/api/family-note/images/' : '');
+    const headingKey = message.state === 'pending' && message.can_confirm
+        ? 'proposalImages'
+        : (prefix ? 'savedImages' : 'discardedImages');
+    const section = chatElement('div', 'ai-proposal-images');
+    section.append(chatElement('div', 'ai-chat-diff-label', `${chatText(headingKey)} (${images.length})`));
+    const gallery = chatElement('div', 'ai-chat-message-images');
+    images.forEach(image => {
+        const meta = [image.key, formatChatBytes(image.size)].filter(Boolean).join(' · ');
+        if (prefix) {
+            const url = prefix + encodeURIComponent(image.id);
+            const link = chatElement('a', 'ai-chat-image ai-proposal-image');
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            const thumbnail = document.createElement('img');
+            thumbnail.src = url;
+            thumbnail.alt = image.filename;
+            thumbnail.loading = 'lazy';
+            link.append(thumbnail, chatElement('span', '', image.filename), chatElement('small', '', meta));
+            gallery.append(link);
+        } else {
+            const item = chatElement('div', 'ai-chat-image ai-proposal-image ai-proposal-image-discarded');
+            item.append(chatElement('span', '', image.filename), chatElement('small', '', meta));
+            gallery.append(item);
+        }
+    });
+    section.append(gallery);
+    return section;
+}
 function chatProposalCard(message) {
     const proposal = message.proposal;
     const card = chatElement('section', 'ai-chat-proposal');
@@ -426,6 +469,8 @@ function chatProposalCard(message) {
     if (note) {
         card.append(chatElement('h3', '', t('journal.' + proposal.operation) + ' · ' + proposal.family),
             lineDiff(proposal.diff));
+        const gallery = chatProposalImages(message);
+        if (gallery) card.append(gallery);
     } else {
         card.append(chatElement('h3', '', chatText(proposal.operation) + proposal.sample_id));
     }

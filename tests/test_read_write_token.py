@@ -114,7 +114,7 @@ def test_writer_only_accesses_reader_routes_and_submission_even_with_cookie(clie
         path = re.sub(r'<[^>]+>', '1', rule.rule)
         methods = rule.methods
         if rule.endpoint in ('list_samples', 'get_sample', 'download_sample_attachment',
-                             'families.index', 'families.detail'):
+                             'families.index', 'families.detail', 'families.image'):
             methods = methods - {'GET', 'HEAD'}
         if rule.endpoint == 'external_proposals':
             methods = methods - {'POST'}

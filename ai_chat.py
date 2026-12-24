@@ -303,7 +303,7 @@ def prepare_change(operation, sample_id, changes, conversation_id):
             'token': signer().dumps(proposal)}
 
 
-def prepare_note(arguments, journals, conversation_id):
+def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
     family = models.family_name(arguments.get('family'))
     operation = arguments.get('operation')
     if family not in journals:
@@ -328,15 +328,25 @@ def prepare_note(arguments, journals, conversation_id):
     else:
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
+    staged_ids = [image['id'] for image in staged_images]
     if family_notes.IMAGE_REF.search(after):
         with closing(models.get_db()) as conn:
-            family_notes.validate_images(conn, family, after)
+            family_notes.validate_images(conn, family, after, allowed_ids=set(staged_ids))
     if before == after:
         raise BadRequest('研究记录没有变化')
     card = dict(kind='family_note', family=family, operation=operation)
-    token = signer().dumps(dict(**card, id=uuid.uuid4().hex, conversation_id=conversation_id,
-                                version=current['version'], content=after))
-    return dict(**card, token=token, diff=family_notes.changes(before, after))
+    signed = dict(**card, id=uuid.uuid4().hex, conversation_id=conversation_id,
+                  version=current['version'], content=after)
+    if staged_ids:
+        signed['image_ids'] = staged_ids
+    token = signer().dumps(signed)
+    result = dict(**card, token=token, diff=family_notes.changes(before, after))
+    if staged_images:
+        result['images'] = [
+            {k: image[k] for k in ('id', 'key', 'filename', 'mime', 'size')}
+            for image in staged_images
+        ]
+    return result
 
 
 def confirmed_change(token, conversation_id, *, conn=None):

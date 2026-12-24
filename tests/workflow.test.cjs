@@ -1195,3 +1195,101 @@ test('parent management refreshes on entry and reconfirms changed members after 
     assert.deepEqual(requests[1].source_ids, ['2']);
     assert.deepEqual(requests[1].target_ids, ['3']);
 });
+
+test('review inbox previews pending proposal images and updates URLs on confirm and cancel', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const all = s => [...w.document.querySelectorAll(s)];
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    const img1 = 'a'.repeat(32), img2 = 'b'.repeat(32);
+    const noteUpdated = [];
+    const reviewConversation = {
+        id: reviewId, title: 'External API · 修改审核', revision: 2, updated_at: '2026-12-24T12:00:00',
+        external_review: true, pending_count: 2, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'FeSe', created_at: '2026-12-24T12:00:00', images: []},
+            {
+                id: 'm1', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal: {
+                    kind: 'family_note', family: 'FeSe', operation: 'append', token: 'tok-1',
+                    diff: ['+![相图](/api/family-note/images/' + img1 + ')'],
+                    images: [{id: img1, key: 'fig1', filename: 'phase <1>.png', mime: 'image/png', size: 2048}],
+                },
+            },
+            {id: 'b2', role: 'user', content: 'FeSe', created_at: '2026-12-24T12:01:00', images: []},
+            {
+                id: 'm2', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal: {
+                    kind: 'family_note', family: 'FeSe', operation: 'append', token: 'tok-2',
+                    diff: ['+![XRD](/api/family-note/images/' + img2 + ')'],
+                    images: [{id: img2, key: 'fig2', filename: 'xrd.webp', mime: 'image/webp', size: 512}],
+                },
+            },
+        ],
+    };
+    w.fetch = async (url, options = {}) => {
+        if (url === '/api/chat/conversations') return {ok: true, json: async () => [{...reviewConversation, messages: undefined}]};
+        if (url.startsWith('/api/chat/conversations/')) return {ok: true, json: async () => reviewConversation};
+        if (url === '/api/chat/confirm') {
+            return {ok: true, json: async () => ({
+                note: {family: 'FeSe', content: '![相图](/api/family-note/images/' + img1 + ')', version: 'v2'},
+                undo_token: 'undo-1',
+                conversation_version: {revision: 4, updated_at: '2026-12-24T12:02:00', external_review: true, pending_count: 1},
+            })};
+        }
+        if (url === '/api/chat/cancel') {
+            return {ok: true, json: async () => ({
+                conversation_version: {revision: 5, updated_at: '2026-12-24T12:03:00', external_review: true, pending_count: 0},
+            })};
+        }
+        return {ok: true, json: async () => ({})};
+    };
+    w.eval(`
+        window.__journalHook = {
+            allowAI: () => true,
+            updated: note => window.__noteUpdated.push(note),
+            family: 'FeSe',
+        };
+        window.__noteUpdated = [];
+    `);
+    w.eval("let currentLang = 'zh', isNewSample = false, currentSampleId = null, journal = window.__journalHook;\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8') +
+        "\nwindow.__setChatLang = lang => { currentLang = lang; updateChatLanguage(); };");
+    await tick();
+
+    const card1 = el('[data-message-id="m1"]');
+    const card2 = el('[data-message-id="m2"]');
+    assert.match(card1.querySelector('.ai-proposal-images').textContent, /待上传插图 \(1\)/);
+    const link1 = card1.querySelector('a.ai-proposal-image');
+    assert.equal(link1.getAttribute('href'), '/api/chat/proposal-images/' + img1);
+    assert.equal(link1.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(link1.querySelector('img').getAttribute('src'), '/api/chat/proposal-images/' + img1);
+    assert.equal(link1.querySelector('img').alt, 'phase <1>.png');
+    assert.equal(link1.querySelector('span').textContent, 'phase <1>.png');
+    assert.equal(link1.querySelector('script'), null);
+
+    // Confirming card1 switches thumbnail URL from staging preview to committed /api/family-note/images/.
+    card1.querySelector('.ai-chat-primary').click();
+    await tick();
+    const savedCard1 = el('[data-message-id="m1"]');
+    assert.match(savedCard1.querySelector('.ai-proposal-images').textContent, /已保存插图 \(1\)/);
+    const savedLink1 = savedCard1.querySelector('a.ai-proposal-image');
+    assert.equal(savedLink1.getAttribute('href'), '/api/family-note/images/' + img1);
+    assert.equal(savedLink1.querySelector('img').getAttribute('src'), '/api/family-note/images/' + img1);
+    assert.equal(w.__noteUpdated.length, 1);
+
+    // Cancelling card2 removes the <img> preview and shows unsaved label without broken requests.
+    card2.querySelectorAll('.ai-chat-proposal-actions button')[1].click();
+    await tick();
+    const cancelledCard2 = el('[data-message-id="m2"]');
+    assert.match(cancelledCard2.querySelector('.ai-proposal-images').textContent, /未保存插图 \(1\)/);
+    assert.equal(cancelledCard2.querySelector('.ai-proposal-images img'), null);
+    assert.match(cancelledCard2.querySelector('.ai-proposal-image-discarded').textContent, /xrd\.webp/);
+    assert.ok(all('.ai-proposal-images').length === 2);
+
+    // English UI toggle switches proposal image labels cleanly.
+    w.__setChatLang('en');
+    assert.match(el('[data-message-id="m1"] .ai-proposal-images').textContent, /Saved images \(1\)/);
+    assert.match(el('[data-message-id="m2"] .ai-proposal-images').textContent, /Unsaved images \(1\)/);
+});

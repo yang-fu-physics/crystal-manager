@@ -53,6 +53,11 @@ python3 scripts/crystal_api.py download \
 python3 scripts/crystal_api.py download \
   --sample DEMO-001 --collection xrd_images --attachment 5 \
   --out ./DEMO-001_xrd.png
+
+# 下载当前研究记录正文引用的独立插图（支持 --journal-image 或 --url）
+python3 scripts/crystal_api.py download \
+  --journal-image 0123456789abcdef0123456789abcdef \
+  --out ./fese_phase_diagram.png
 ```
 
 ### 1.2 使用 `curl`
@@ -79,6 +84,11 @@ curl --fail "$CRYSTAL_MANAGER_URL/api/families" \
   -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
 curl --fail "$CRYSTAL_MANAGER_URL/api/families/FeSe" \
   -H "Authorization: Bearer $CRYSTAL_READ_TOKEN"
+
+# 下载当前研究记录正文中引用的独立插图
+curl --fail "$CRYSTAL_MANAGER_URL/api/family-note/images/0123456789abcdef0123456789abcdef" \
+  -H "Authorization: Bearer $CRYSTAL_READ_TOKEN" \
+  --output fese_phase_diagram.png
 ```
 
 ---
@@ -262,6 +272,38 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
 }
 ```
 
+### 3.5 追加附带独立插图的研究记录（1–8 张静态 PNG / JPEG / WebP）
+`journal_with_figures.json`（正文使用 `upload://<key>` 占位符，由服务端在提交时替换为随机 32 位图片 ID）：
+```json
+{
+  "family_note": {
+    "family": "FeSe",
+    "version": "<从 GET /api/families/FeSe 获取的 version>",
+    "operation": "append",
+    "new_text": "## 组分与晶格对比\n\n![FeSe1-xTex 生长相图](upload://phase_diagram)\n\n![代表样品 XRD 对比](upload://xrd_compare)"
+  }
+}
+```
+
+使用内置 Python CLI 提交（可重复传 `--image KEY=PATH`，最多 8 张，单张 ≤ 12 MB、≤ 1200 万像素）：
+```bash
+python3 scripts/crystal_api.py propose \
+  --file ./journal_with_figures.json \
+  --image phase_diagram=./phase_diagram.png \
+  --image xrd_compare=./xrd_compare.webp
+```
+
+或使用 `curl` 以 `multipart/form-data` 提交：
+```bash
+curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
+  -H "Authorization: Bearer $CRYSTAL_WRITE_TOKEN" \
+  -F 'payload=<journal_with_figures.json' \
+  -F 'phase_diagram=@phase_diagram.png' \
+  -F 'xrd_compare=@xrd_compare.webp'
+```
+
+成功响应（`HTTP 202`）会在常规字段外附带 `images` 映射列表；**图片与正文此时均尚未正式落库**，操作者在网页审核卡片中可直接预览全部待上传插图，点击「确认保存」后原子写入研究记录与独立插图表，取消或 30 分钟过期后自动清理。
+
 ---
 
 ## 4. 标准端到端工作流：大批量历史样品归类 + 生成体系研究记录
@@ -289,6 +331,9 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
 - **`HTTP 400` 母体值无效**：`parent_compound="unclassified"` 只用于筛选。提案写入该值或 `null` 会被拒绝。清空时写 `""`，保留原值时省略该字段。
 - **`HTTP 400 方案没有改变任何字段`**：某条 `update` 提交值与数据库原值相同；先剔除无变化项。
 - **`HTTP 400 待替换原文必须唯一匹配`**：`replace` 的 `old_text` 在当前正文出现 0 次或 ≥2 次；扩大上下文再提交。
-- **`HTTP 403 读写令牌仅允许...`**：调用了外部令牌禁止的端点（如删除、体系或母体合并/重命名、历史版本、直接写库）。母体改名与合并（`POST /api/families/parents/rename`）仅限网页「材料体系管理」中的「管理母体」。
+- **`HTTP 400` 图片占位符或上传文件校验失败**：确认 `multipart/form-data` 仅含一个 `payload` 字段和 1–8 张静态 PNG/JPEG/WebP（每张 ≤ 12 MB、≤ 1200 万像素），且每个文件字段名与 `family_note.new_text` 中的 `upload://<key>` 一一对应。
+- **`HTTP 403 读写令牌仅允许...`**：调用了外部令牌禁止的端点（如删除、体系或母体合并/重命名、历史版本、读取未确认暂存插图 `/api/chat/proposal-images/*`、上传样品附件、直接写库）。母体改名与合并（`POST /api/families/parents/rename`）仅限网页「材料体系管理」中的「管理母体」。
 - **`HTTP 403 只读令牌仅允许...`**：使用了只读令牌，或服务端 `READ_WRITE_API_TOKEN` 与 `READ_ONLY_API_TOKEN` 相同。
+- **`HTTP 404` 研究记录插图不可用**：外部令牌仅允许下载当前研究记录正文中已引用的正式插图；未确认提案中的暂存图或已从最新正文移除的历史版本插图均返回 `404`。
 - **`HTTP 409 请先读取该体系最新研究记录并提供 version`**：缺少或过期的 `family_note.version`；重新调用 `GET /api/families/<name>` 后重试。
+- **`HTTP 413` 上传内容过大**：整笔 multipart 请求超过服务端 100 MB 上限，请压缩图片或分批提交。
