@@ -1,6 +1,7 @@
 """Append-only family journals. The latest snapshot is also the current document."""
 from contextlib import closing
 import hashlib
+import html
 import re
 import uuid
 from io import BytesIO
@@ -29,102 +30,70 @@ IMAGE_RESPONSE_HEADERS = {
 _ASCII_PUNCT = frozenset(r'!"#$%&' "'" r'()*+,-./:;<=>?@[\]^_`{|}~')
 _FENCE_OPEN = re.compile(r'^([ ]{0,3})(`{3,}|~{3,})(.*)$')
 _BLOCKQUOTE_PREFIX = re.compile(r'^[ ]{0,3}>[ ]?')
-_LIST_MARKER = re.compile(r'^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)')
-_REF_DEF_START = re.compile(r'^[ ]{0,3}\[([^\[\]\n]{1,999})\]:[ \t]*(?:\r?\n[ \t]*)?', re.M)
+_LIST_MARKER = re.compile(r'^([ ]{0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)')
+_REF_DEF_LABEL = re.compile(r'^[ ]{0,3}\[([^\[\]\n]{1,999})\]:[ \t]*')
+_AUTOLINK_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*$')
+_AUTOLINK_EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
 
-def _mask_code_blocks(text):
-    """Replace fenced and indented code block contents with spaces, preserving indices."""
-    lines = text.splitlines(keepends=True)
-    masked = []
-    fence_char = None
-    fence_len = 0
-    fence_quote_depth = 0
-    prev_blank = True
-    in_indented_code = False
-    in_list = False
+_UNESCAPE_PUNCT = re.compile(r'\\([!"#$%&\'()*+,\-./:;<=>?@\[\\\]^_`{|}~])')
 
-    for line in lines:
-        nl_len = 2 if line.endswith('\r\n') else (1 if line.endswith(('\n', '\r')) else 0)
-        body = line[:-nl_len] if nl_len else line
-        nl = line[len(body):]
 
-        quote_depth = 0
-        rest = body
-        while True:
-            m = _BLOCKQUOTE_PREFIX.match(rest)
-            if not m:
-                break
-            quote_depth += 1
-            rest = rest[m.end():]
-
-        if fence_char is not None:
-            if quote_depth < fence_quote_depth:
-                fence_char = None
-            else:
-                close_re = re.compile(r'^[ ]{0,3}' + re.escape(fence_char) + r'{' + str(fence_len) + r',}[ \t]*$')
-                masked.append(' ' * len(body) + nl)
-                if close_re.match(rest):
-                    fence_char = None
-                    prev_blank = True
-                    in_indented_code = False
-                continue
-
-        stripped = rest.strip(' \t')
-        if not stripped:
-            masked.append(line)
-            prev_blank = True
-            if in_indented_code:
-                pass
-            continue
-
-        # Indented code block: >=4 leading spaces or leading tab after blank/start outside lists.
-        is_indented = rest.startswith('    ') or rest.startswith('\t')
-        if is_indented and (in_indented_code or (prev_blank and not in_list)):
-            masked.append(' ' * len(body) + nl)
-            in_indented_code = True
-            prev_blank = False
-            continue
-        in_indented_code = False
-
-        fm = _FENCE_OPEN.match(rest)
-        if fm:
-            marker = fm.group(2)
-            info = fm.group(3)
-            if not (marker[0] == '`' and '`' in info):
-                fence_char = marker[0]
-                fence_len = len(marker)
-                fence_quote_depth = quote_depth
-                masked.append(' ' * len(body) + nl)
-                prev_blank = False
-                in_list = False
-                continue
-
-        if _LIST_MARKER.match(rest):
-            in_list = True
-        elif prev_blank and not is_indented:
-            in_list = False
-        prev_blank = False
-        masked.append(line)
-
-    return ''.join(masked)
+def _unescape_destination(raw):
+    return html.unescape(_UNESCAPE_PUNCT.sub(r'\1', raw))
 
 
 def _normalize_ref_label(label):
     return ' '.join(label.strip().split()).casefold()
 
 
+def _advance_columns(text, pos, target_cols, start_col=0):
+    """Consume up to target_cols visual columns of spaces/tabs from text[pos:]. Return (new_pos, cols_consumed)."""
+    col = start_col
+    n = len(text)
+    while pos < n and col - start_col < target_cols:
+        ch = text[pos]
+        if ch == ' ':
+            col += 1
+            pos += 1
+        elif ch == '\t':
+            step = 4 - (col % 4)
+            if col - start_col + step > target_cols:
+                break
+            col += step
+            pos += 1
+        else:
+            break
+    return pos, col - start_col
+
+
+def _leading_indent_cols(text, pos, start_col=0):
+    """Measure leading spaces/tabs visual columns starting at text[pos:]. Return (first_non_ws_pos, cols)."""
+    col = start_col
+    n = len(text)
+    while pos < n:
+        ch = text[pos]
+        if ch == ' ':
+            col += 1
+            pos += 1
+        elif ch == '\t':
+            col += 4 - (col % 4)
+            pos += 1
+        else:
+            break
+    return pos, col - start_col
+
+
 def _parse_destination(text, pos, end):
     """Parse a CommonMark link/image destination starting at pos. Return (dstart, dend, next_pos) or None."""
-    n = end
-    if pos >= n:
+    if pos >= end:
         return None
     if text[pos] == '<':
         start = pos + 1
         i = start
-        while i < n:
+        while i < end:
             ch = text[i]
-            if ch == '\\' and i + 1 < n and text[i + 1] in _ASCII_PUNCT:
+            if ch == '\\' and i + 1 < end and text[i + 1] in _ASCII_PUNCT:
                 i += 2
                 continue
             if ch in ('\n', '\r', '<'):
@@ -136,9 +105,9 @@ def _parse_destination(text, pos, end):
     start = pos
     i = pos
     depth = 0
-    while i < n:
+    while i < end:
         ch = text[i]
-        if ch == '\\' and i + 1 < n and text[i + 1] in _ASCII_PUNCT:
+        if ch == '\\' and i + 1 < end and text[i + 1] in _ASCII_PUNCT:
             i += 2
             continue
         if ord(ch) <= 0x20 or ord(ch) == 0x7F:
@@ -155,23 +124,22 @@ def _parse_destination(text, pos, end):
     return start, i, i
 
 
-def _skip_optional_title(text, pos, end):
-    """Skip optional whitespace and optional CommonMark title, returning index before closing delimiter."""
+def _skip_optional_title(text, pos, end, unclosed_until=None):
+    """Skip optional whitespace and optional CommonMark title. Strictly linear with unclosed_until cache."""
     i = pos
     while i < end and text[i] in ' \t':
         i += 1
     had_ws = i > pos
     if i < end and text[i] in '\r\n':
-        if text[i:i + 2] == '\r\n':
-            i += 2
-        else:
-            i += 1
+        i += 2 if text[i:i + 2] == '\r\n' else 1
         while i < end and text[i] in ' \t':
             i += 1
         had_ws = True
     if not had_ws or i >= end or text[i] not in ('"', "'", '('):
         return i
     quote = text[i]
+    if unclosed_until is not None and i < unclosed_until.get(quote, -1):
+        return None
     close = ')' if quote == '(' else quote
     j = i + 1
     while j < end:
@@ -190,173 +158,548 @@ def _skip_optional_title(text, pos, end):
             return k
         if ch == '(' and quote == '(':
             return None
+        if ch == '\n' and j + 1 < end:
+            # CommonMark titles cannot contain blank lines.
+            nxt = j + 1
+            while nxt < end and text[nxt] in ' \t':
+                nxt += 1
+            if nxt < end and text[nxt] in '\r\n':
+                if unclosed_until is not None:
+                    unclosed_until[quote] = j
+                return None
         j += 1
+    if unclosed_until is not None:
+        unclosed_until[quote] = end
     return None
 
 
-def _collect_ref_defs(masked, original):
-    """Collect CommonMark link reference definitions from code-masked Markdown."""
-    defs = {}
-    offset = 0
-    lines = masked.splitlines(keepends=True)
-    n = len(masked)
-    can_start_def = True
-    for line in lines:
-        stripped = line.strip(' \t\r\n')
-        if not stripped:
-            can_start_def = True
-            offset += len(line)
-            continue
-        if can_start_def:
-            m = _REF_DEF_START.match(masked, offset)
-            if m:
-                label = _normalize_ref_label(m.group(1))
-                parsed = _parse_destination(masked, m.end(), n)
-                if parsed is not None and label:
-                    dstart, dend, after_dest = parsed
-                    eol = masked.find('\n', after_dest)
-                    if eol < 0:
-                        eol = n
-                    after_title = _skip_optional_title(masked, after_dest, eol)
-                    if after_title is not None and masked[after_title:eol].strip(' \t\r') == '':
-                        if label not in defs:
-                            defs[label] = (dstart, dend, original[dstart:dend])
-                        offset += len(line)
-                        continue
-        can_start_def = False
-        offset += len(line)
-    return defs
+def _is_standalone_title(rest):
+    """Check if a stripped line is a valid standalone CommonMark link title."""
+    s = rest.strip(' \t')
+    if not s or s[0] not in ('"', "'", '('):
+        return False
+    after = _skip_optional_title(' ' + s, 0, len(s) + 1)
+    return after == len(s) + 1
 
 
-def _skip_code_span(text, pos, end):
-    """If text[pos] starts a matching inline code span, return index past closing backticks, else None."""
-    ticks = 0
-    while pos + ticks < end and text[pos + ticks] == '`':
-        ticks += 1
-    i = pos + ticks
-    while i < end:
-        if text[i] == '`':
-            run = 0
-            while i + run < end and text[i + run] == '`':
-                run += 1
-            if run == ticks:
-                return i + run
-            i += run
+def _strip_containers_for_check(body, containers):
+    """Strip expected container sequence [('bq',), ('list', indent), ...] from body; return rem or None."""
+    pos = 0
+    col = 0
+    n = len(body)
+    for kind, req in containers:
+        if kind == 'bq':
+            ws_pos, ws_cols = _leading_indent_cols(body, pos, col)
+            if ws_cols <= 3 and ws_pos < n and body[ws_pos] == '>':
+                pos = ws_pos + 1
+                col += ws_cols + 1
+                if pos < n and body[pos] == ' ':
+                    pos += 1
+                    col += 1
+                elif pos < n and body[pos] == '\t' and (4 - (col % 4)) == 1:
+                    pos += 1
+                    col += 1
+            else:
+                return None
         else:
-            i += 1
-    return None
+            if body[pos:].strip(' \t') == '':
+                return ''
+            pos2, consumed = _advance_columns(body, pos, req, col)
+            if consumed < req:
+                return None
+            pos = pos2
+            col += consumed
+    return body[pos:]
 
 
-def _find_closing_bracket(text, open_pos, end):
-    """Find matching ']' for '[' at open_pos, skipping escapes and inline code spans."""
-    depth = 1
-    i = open_pos + 1
-    while i < end:
-        ch = text[i]
-        if ch == '\\' and i + 1 < end and text[i + 1] in _ASCII_PUNCT:
-            i += 2
+def _preprocess_markdown(text):
+    """Mask code/math blocks and ref-def lines (preserving char offsets) and collect CommonMark ref_defs."""
+    raw_lines = text.splitlines(keepends=True)
+    lines = []
+    offset = 0
+    for line in raw_lines:
+        nl_len = 2 if line.endswith('\r\n') else (1 if line.endswith(('\n', '\r')) else 0)
+        body = line[:-nl_len] if nl_len else line
+        nl = line[len(body):]
+        lines.append((offset, body, nl))
+        offset += len(line)
+
+    n_lines = len(lines)
+    masked_lines = [None] * n_lines
+    ref_defs = {}
+
+    fence_char = None
+    fence_len = 0
+    fence_containers = ()
+    active_containers = []  # interleaved ('bq', 0) and ('list', indent_delta)
+    prev_blank = True
+    in_indented_code = False
+    can_start_def = True
+    math_fail_keys = set()
+
+    idx = 0
+    while idx < n_lines:
+        line_offset, body, nl = lines[idx]
+        if masked_lines[idx] is not None:
+            idx += 1
             continue
-        if ch == '`':
-            closed = _skip_code_span(text, i, end)
-            if closed is not None:
-                i = closed
+
+        # 1. Inside an open fenced code block.
+        if fence_char is not None:
+            rem = _strip_containers_for_check(body, fence_containers)
+            if rem is None:
+                fence_char = None
+            else:
+                masked_lines[idx] = ' ' * len(body) + nl
+                if rem and re.match(r'^[ ]{0,3}' + re.escape(fence_char) + r'{' + str(fence_len) + r',}[ \t]*$', rem):
+                    fence_char = None
+                    prev_blank = True
+                    in_indented_code = False
+                    can_start_def = True
+                idx += 1
                 continue
-            while i < end and text[i] == '`':
-                i += 1
+
+        # 2. Match existing active containers (interleaved blockquotes & lists), then open any new ones.
+        pos = 0
+        col = 0
+        n_body = len(body)
+        matched_containers = []
+        blank_mid = False
+        for kind, req in active_containers:
+            if kind == 'bq':
+                ws_pos, ws_cols = _leading_indent_cols(body, pos, col)
+                if ws_cols <= 3 and ws_pos < n_body and body[ws_pos] == '>':
+                    pos = ws_pos + 1
+                    col += ws_cols + 1
+                    if pos < n_body and body[pos] == ' ':
+                        pos += 1
+                        col += 1
+                    elif pos < n_body and body[pos] == '\t' and (4 - (col % 4)) == 1:
+                        pos += 1
+                        col += 1
+                    matched_containers.append(('bq', 0))
+                else:
+                    break
+            else:
+                if body[pos:].strip(' \t') == '':
+                    blank_mid = True
+                    matched_containers.append(('list', req))
+                    break
+                pos2, consumed = _advance_columns(body, pos, req, col)
+                if consumed < req:
+                    break
+                pos = pos2
+                col += consumed
+                matched_containers.append(('list', req))
+
+        if blank_mid or body[pos:].strip(' \t') == '':
+            active_containers = matched_containers
+            masked_lines[idx] = ' ' * n_body + nl
+            prev_blank = True
+            can_start_def = True
+            idx += 1
             continue
-        if ch == '[':
-            depth += 1
-        elif ch == ']':
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
+
+        opened_container = False
+        while pos < n_body:
+            ws_pos, ws_cols = _leading_indent_cols(body, pos, col)
+            if ws_cols <= 3 and ws_pos < n_body and body[ws_pos] == '>':
+                pos = ws_pos + 1
+                col += ws_cols + 1
+                if pos < n_body and body[pos] == ' ':
+                    pos += 1
+                    col += 1
+                elif pos < n_body and body[pos] == '\t' and (4 - (col % 4)) == 1:
+                    pos += 1
+                    col += 1
+                matched_containers.append(('bq', 0))
+                opened_container = True
+                prev_blank = True
+                in_indented_code = False
+                can_start_def = True
+                continue
+            rem = body[pos:]
+            lm = _LIST_MARKER.match(rem)
+            if lm:
+                marker_end = lm.end()
+                if marker_end == len(rem):
+                    marker_width = len(lm.group(1)) + len(lm.group(2)) + 1
+                else:
+                    marker_width = _leading_indent_cols(rem, len(lm.group(1)) + len(lm.group(2)), col)[1] + len(lm.group(1)) + len(lm.group(2))
+                pos += marker_end
+                col += marker_width
+                matched_containers.append(('list', marker_width))
+                opened_container = True
+                prev_blank = True
+                in_indented_code = False
+                can_start_def = True
+                continue
+            break
+
+        active_containers = matched_containers
+        containers_tuple = tuple(active_containers)
+        rest = body[pos:]
+        if rest.strip(' \t') == '':
+            masked_lines[idx] = ' ' * n_body + nl
+            prev_blank = True
+            can_start_def = True
+            idx += 1
+            continue
+
+        # 3. Indented code block (>=4 visual columns past active container).
+        _, extra_cols = _leading_indent_cols(body, pos, col)
+        if extra_cols >= 4 and (in_indented_code or prev_blank):
+            masked_lines[idx] = ' ' * n_body + nl
+            in_indented_code = True
+            prev_blank = False
+            can_start_def = False
+            idx += 1
+            continue
+        in_indented_code = False
+
+        # 4. Fenced code block opener (top-level, in blockquotes, or in lists).
+        fm = _FENCE_OPEN.match(rest)
+        if fm and not (fm.group(2)[0] == '`' and '`' in fm.group(3)):
+            fence_char = fm.group(2)[0]
+            fence_len = len(fm.group(2))
+            fence_containers = containers_tuple
+            masked_lines[idx] = ' ' * n_body + nl
+            prev_blank = False
+            can_start_def = False
+            idx += 1
+            continue
+
+        # 5. Block math $$ (matching markdown-it-dollarmath: single-line or closed multi-line).
+        if re.match(r'^[ ]{0,3}\$\$', rest):
+            stripped_rest = rest.lstrip(' ')
+            if len(stripped_rest) > 4 and stripped_rest.rstrip(' \t').endswith('$$'):
+                masked_lines[idx] = ' ' * n_body + nl
+                prev_blank = True
+                can_start_def = True
+                idx += 1
+                continue
+            if stripped_rest.strip(' \t') == '$$':
+                if containers_tuple not in math_fail_keys:
+                    close_idx = None
+                    for j in range(idx + 1, n_lines):
+                        j_rem = _strip_containers_for_check(lines[j][1], containers_tuple)
+                        if j_rem is None:
+                            break
+                        if j_rem.rstrip(' \t').endswith('$$') and j_rem.strip(' \t'):
+                            close_idx = j
+                            break
+                    if close_idx is not None:
+                        for j in range(idx, close_idx + 1):
+                            masked_lines[j] = ' ' * len(lines[j][1]) + lines[j][2]
+                        prev_blank = True
+                        can_start_def = True
+                        idx = close_idx + 1
+                        continue
+                    math_fail_keys.add(containers_tuple)
+
+        # 6. Link reference definition (top-level, inside blockquotes, or inside lists; single or multi-line).
+        if can_start_def:
+            rm = _REF_DEF_LABEL.match(rest)
+            if rm:
+                label = _normalize_ref_label(rm.group(1))
+                after_colon = rm.end()
+                if label and after_colon < len(rest):
+                    parsed = _parse_destination(rest, after_colon, len(rest))
+                    if parsed is not None:
+                        dstart, dend, after_dest = parsed
+                        after_title = _skip_optional_title(rest, after_dest, len(rest))
+                        if after_title is not None and rest[after_title:].strip(' \t') == '':
+                            had_title = rest[after_dest:].strip(' \t') != ''
+                            if label not in ref_defs:
+                                abs_s = line_offset + pos + dstart
+                                abs_e = line_offset + pos + dend
+                                ref_defs[label] = (abs_s, abs_e, text[abs_s:abs_e])
+                            masked_lines[idx] = ' ' * n_body + nl
+                            if not had_title and idx + 1 < n_lines:
+                                nxt_rem = _strip_containers_for_check(lines[idx + 1][1], containers_tuple)
+                                if nxt_rem and _is_standalone_title(nxt_rem):
+                                    masked_lines[idx + 1] = ' ' * len(lines[idx + 1][1]) + lines[idx + 1][2]
+                                    idx += 1
+                            prev_blank = False
+                            can_start_def = True
+                            idx += 1
+                            continue
+                elif label and after_colon == len(rest) and idx + 1 < n_lines:
+                    nxt_offset, nxt_body, nxt_nl = lines[idx + 1]
+                    nxt_rem = _strip_containers_for_check(nxt_body, containers_tuple)
+                    if nxt_rem and nxt_rem.strip(' \t'):
+                        nxt_prefix_len = len(nxt_body) - len(nxt_rem)
+                        d_pos = len(nxt_rem) - len(nxt_rem.lstrip(' \t'))
+                        parsed = _parse_destination(nxt_rem, d_pos, len(nxt_rem))
+                        if parsed is not None:
+                            dstart, dend, after_dest = parsed
+                            after_title = _skip_optional_title(nxt_rem, after_dest, len(nxt_rem))
+                            if after_title is not None and nxt_rem[after_title:].strip(' \t') == '':
+                                had_title = nxt_rem[after_dest:].strip(' \t') != ''
+                                if label not in ref_defs:
+                                    abs_s = nxt_offset + nxt_prefix_len + dstart
+                                    abs_e = nxt_offset + nxt_prefix_len + dend
+                                    ref_defs[label] = (abs_s, abs_e, text[abs_s:abs_e])
+                                masked_lines[idx] = ' ' * n_body + nl
+                                masked_lines[idx + 1] = ' ' * len(nxt_body) + nxt_nl
+                                idx += 1
+                                if not had_title and idx + 1 < n_lines:
+                                    t_rem = _strip_containers_for_check(lines[idx + 1][1], containers_tuple)
+                                    if t_rem and _is_standalone_title(t_rem):
+                                        masked_lines[idx + 1] = ' ' * len(lines[idx + 1][1]) + lines[idx + 1][2]
+                                        idx += 1
+                                prev_blank = False
+                                can_start_def = True
+                                idx += 1
+                                continue
+
+        # Normal inline-scannable line: mask container prefixes to spaces so offsets stay 1:1.
+        masked_lines[idx] = (' ' * pos) + rest + nl
+        prev_blank = False
+        can_start_def = False
+        idx += 1
+
+    return ''.join(masked_lines), ref_defs
+
+
+def _find_paragraph_end(text, pos, end):
+    """Find the end of the current paragraph (blank line or end of text)."""
+    i = pos
+    while i < end:
+        nl = text.find('\n', i, end)
+        if nl < 0:
+            return end
+        j = nl + 1
+        while j < end and text[j] in ' \t\r':
+            j += 1
+        if j < end and text[j] == '\n':
+            return nl
+        i = nl + 1
+    return end
+
+
+def _parse_inline_tail(masked, open_paren, end, unclosed_quotes):
+    """Parse '(dest [title])' starting at '('. Return (dstart, dend, close_paren) or None."""
+    pos = open_paren + 1
+    while pos < end and masked[pos] in ' \t':
+        pos += 1
+    if pos < end and masked[pos] in '\r\n':
+        pos += 2 if masked[pos:pos + 2] == '\r\n' else 1
+        while pos < end and masked[pos] in ' \t':
+            pos += 1
+    parsed = _parse_destination(masked, pos, end)
+    if parsed is None:
+        return None
+    dstart, dend, after_dest = parsed
+    after_title = _skip_optional_title(masked, after_dest, end, unclosed_quotes)
+    if after_title is not None and after_title < end and masked[after_title] == ')':
+        return dstart, dend, after_title
     return None
 
 
 def _scan_markdown_images(text):
-    """Return active Markdown image destinations as (dest_start, dest_end, dest_str, is_ref)."""
+    """Single-pass O(N) CommonMark + DollarMath scanner returning active image (dstart, dend, dest_str, is_ref)."""
     if not text:
         return []
-    masked = _mask_code_blocks(text)
-    ref_defs = _collect_ref_defs(masked, text)
-    results = []
+    masked, ref_defs = _preprocess_markdown(text)
     n = len(masked)
+    bracket_stack = []  # entries: [open_pos, is_image, active]
+    records = []        # entries: (open_pos, dstart, dend, dest_str, is_ref)
+
+    failed_backticks = set()
+    double_dollar_fail_until = -1
+    single_dollar_fail_until = -1
+    unclosed_quotes = {}
+
     i = 0
     while i < n:
         ch = masked[i]
         if ch == '\\' and i + 1 < n and masked[i + 1] in _ASCII_PUNCT:
             i += 2
             continue
+
+        # Inline code span (O(N) via failed_backticks cache).
         if ch == '`':
-            closed = _skip_code_span(masked, i, n)
-            if closed is not None:
-                i = closed
-                continue
-            while i < n and masked[i] == '`':
-                i += 1
+            ticks = 0
+            while i + ticks < n and masked[i + ticks] == '`':
+                ticks += 1
+            if ticks not in failed_backticks:
+                j = i + ticks
+                found = -1
+                while j < n:
+                    if masked[j] == '`':
+                        run = 0
+                        while j + run < n and masked[j + run] == '`':
+                            run += 1
+                        if run == ticks:
+                            found = j + run
+                            break
+                        j += run
+                    else:
+                        j += 1
+                if found != -1:
+                    i = found
+                    continue
+                failed_backticks.add(ticks)
+            i += ticks
             continue
-        if ch == '!' and i + 1 < n and masked[i + 1] == '[':
-            close_alt = _find_closing_bracket(masked, i + 1, n)
-            if close_alt is None:
+
+        # Inline math $$...$$ and $...$ (markdown-it-dollarmath: allow_space=False, allow_digits=False).
+        if ch == '$':
+            if i + 1 < n and masked[i + 1] == '$':
+                if i >= double_dollar_fail_until:
+                    para_end = _find_paragraph_end(masked, i + 2, n)
+                    j = i + 2
+                    found = -1
+                    while j + 1 < para_end:
+                        if masked[j] == '\\' and masked[j + 1] in _ASCII_PUNCT:
+                            j += 2
+                            continue
+                        if masked[j] == '$' and masked[j + 1] == '$':
+                            found = j + 2
+                            break
+                        j += 1
+                    if found != -1:
+                        i = found
+                        continue
+                    double_dollar_fail_until = para_end
                 i += 2
                 continue
-            nxt = close_alt + 1
-            if nxt < n and masked[nxt] == '(':
-                pos = nxt + 1
-                while pos < n and masked[pos] in ' \t':
-                    pos += 1
-                if pos < n and masked[pos] in '\r\n':
-                    pos += 2 if masked[pos:pos + 2] == '\r\n' else 1
-                    while pos < n and masked[pos] in ' \t':
-                        pos += 1
-                parsed = _parse_destination(masked, pos, n)
-                if parsed is not None:
-                    dstart, dend, after_dest = parsed
-                    after_title = _skip_optional_title(masked, after_dest, n)
-                    if after_title is not None and after_title < n and masked[after_title] == ')':
-                        results.append((dstart, dend, text[dstart:dend], False))
-                        i = after_title + 1
+            if i >= single_dollar_fail_until and i + 1 < n and masked[i + 1] not in ' \t\r\n':
+                para_end = _find_paragraph_end(masked, i + 1, n)
+                j = i + 1
+                found = -1
+                while j < para_end:
+                    if masked[j] == '\\' and j + 1 < para_end and masked[j + 1] in _ASCII_PUNCT:
+                        j += 2
                         continue
-            elif nxt < n and masked[nxt] == '[':
-                close_ref = _find_closing_bracket(masked, nxt, n)
-                if close_ref is not None:
-                    raw_label = masked[nxt + 1:close_ref] or masked[i + 2:close_alt]
-                    ref = ref_defs.get(_normalize_ref_label(raw_label))
-                    if ref is not None:
-                        results.append((ref[0], ref[1], ref[2], True))
-                        i = close_ref + 1
-                        continue
-            shortcut = ref_defs.get(_normalize_ref_label(masked[i + 2:close_alt]))
-            if shortcut is not None:
-                results.append((shortcut[0], shortcut[1], shortcut[2], True))
-                i = close_alt + 1
-                continue
+                    if masked[j] == '$':
+                        if masked[j - 1] not in ' \t\r\n' and not (j + 1 < n and masked[j + 1].isascii() and masked[j + 1].isdigit()):
+                            found = j + 1
+                            break
+                    j += 1
+                if found != -1:
+                    i = found
+                    continue
+                single_dollar_fail_until = para_end
+            i += 1
+            continue
+
+        # Autolink <scheme:...> or <email>.
+        if ch == '<':
+            gt = masked.find('>', i + 1, min(n, i + 2048))
+            if gt != -1:
+                inner = masked[i + 1:gt]
+                if '\n' not in inner and '\r' not in inner and (_AUTOLINK_SCHEME.match(inner) or _AUTOLINK_EMAIL.match(inner)):
+                    i = gt + 1
+                    continue
+            i += 1
+            continue
+
+        # Image / link openers pushed onto stack in O(1).
+        if ch == '!' and i + 1 < n and masked[i + 1] == '[':
+            bracket_stack.append([i, True, True])
             i += 2
             continue
+        if ch == '[':
+            bracket_stack.append([i, False, True])
+            i += 1
+            continue
+
+        if ch == ']':
+            if not bracket_stack:
+                i += 1
+                continue
+            open_pos, is_image, is_active = bracket_stack.pop()
+            if not is_active:
+                i += 1
+                continue
+
+            nxt = i + 1
+            matched = None  # (dstart, dend, dest_str, is_ref, resume_pos)
+
+            if nxt < n and masked[nxt] == '(':
+                tail = _parse_inline_tail(masked, nxt, n, unclosed_quotes)
+                if tail is not None:
+                    dstart, dend, close_paren = tail
+                    matched = (dstart, dend, text[dstart:dend], False, close_paren + 1)
+            elif nxt < n and masked[nxt] == '[' and ref_defs:
+                # Full or collapsed reference: [label] (max 999 chars, no unescaped '[').
+                j = nxt + 1
+                limit = min(n, nxt + 1001)
+                close_ref = -1
+                while j < limit:
+                    if masked[j] == '\\' and j + 1 < limit and masked[j + 1] in _ASCII_PUNCT:
+                        j += 2
+                        continue
+                    if masked[j] == '[':
+                        break
+                    if masked[j] == ']':
+                        close_ref = j
+                        break
+                    j += 1
+                if close_ref != -1:
+                    raw_label = masked[nxt + 1:close_ref]
+                    if not raw_label:
+                        raw_label = masked[open_pos + (2 if is_image else 1):i]
+                    ref = ref_defs.get(_normalize_ref_label(raw_label))
+                    if ref is not None:
+                        matched = (ref[0], ref[1], ref[2], True, close_ref + 1)
+
+            if matched is None and ref_defs:
+                alt_start = open_pos + (2 if is_image else 1)
+                if i - alt_start <= 999:
+                    ref = ref_defs.get(_normalize_ref_label(masked[alt_start:i]))
+                    if ref is not None:
+                        matched = (ref[0], ref[1], ref[2], True, i + 1)
+
+            if matched is not None:
+                dstart, dend, dest_str, is_ref, resume_pos = matched
+                if is_image:
+                    # Drop any inner image tokens inside this image's alt text (renderInlineAsText).
+                    while records and records[-1][0] >= open_pos:
+                        records.pop()
+                    records.append((open_pos, dstart, dend, dest_str, is_ref))
+                else:
+                    # CommonMark: links cannot contain links, so deactivate outer non-image '['.
+                    for opener in bracket_stack:
+                        if not opener[1]:
+                            opener[2] = False
+                i = resume_pos
+                continue
+
+            i += 1
+            continue
+
         i += 1
-    return results
+
+    return [(dstart, dend, dest_str, is_ref) for _, dstart, dend, dest_str, is_ref in records]
+
+
+def inspect_markdown_images(content):
+    """Single-pass inspection returning (active_image_ids, upload_image_spans)."""
+    active_ids = set()
+    upload_spans = []
+    seen_spans = set()
+    for start, end, dest, _ in _scan_markdown_images(content):
+        decoded = _unescape_destination(dest)
+        match = EXACT_IMAGE_PATH.fullmatch(decoded)
+        if match:
+            active_ids.add(match.group(1))
+        elif decoded.startswith('upload://') and (start, end) not in seen_spans:
+            seen_spans.add((start, end))
+            upload_spans.append((start, end, decoded[len('upload://'):]))
+    return active_ids, upload_spans
 
 
 def active_image_refs(content):
     """Return 32-hex IDs referenced as active site-local Markdown images in content."""
-    ids = set()
-    for _, _, dest, _ in _scan_markdown_images(content):
-        match = EXACT_IMAGE_PATH.fullmatch(dest)
-        if match:
-            ids.add(match.group(1))
-    return ids
+    return inspect_markdown_images(content)[0]
 
 
 def upload_image_spans(content):
     """Return active Markdown image destination spans using upload:// placeholders."""
-    spans = []
-    seen_spans = set()
-    for start, end, dest, _ in _scan_markdown_images(content):
-        if dest.startswith('upload://') and (start, end) not in seen_spans:
-            seen_spans.add((start, end))
-            spans.append((start, end, dest[len('upload://'):]))
-    return spans
+    return inspect_markdown_images(content)[1]
 
 
 def decode_image(file):

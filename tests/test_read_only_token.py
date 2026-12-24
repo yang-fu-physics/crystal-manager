@@ -317,6 +317,20 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'~~~\n![Fig]({img_path})\n~~~',
         f'Paragraph\n\n    ![Fig]({img_path})',
         f'\\![Fig]({img_path})',
+        # Round 2 F1: list-nested fenced code, link titles, math blocks/inline math, ref-def titles.
+        f'- ~~~\n  ![Fig]({img_path})\n  ~~~',
+        f'1. ```\n   ![Fig]({img_path})\n   ```',
+        f'- > ~~~\n  > ![Fig]({img_path})\n  > ~~~',
+        f'[link](https://example.test "![Fig]({img_path})")',
+        f"[link](https://example.test '![Fig]({img_path})')",
+        f'[x][r]\n\n[r]: https://example.test "![Fig]({img_path})"',
+        f'$$\n![Fig]({img_path})\n$$',
+        f'$$![Fig]({img_path})$$',
+        f'$![Fig]({img_path})$',
+        f'> $$\n> ![Fig]({img_path})\n> $$',
+        f'- $$\n  ![Fig]({img_path})\n  $$',
+        f'>     ![Fig]({img_path})',
+        f'![![Fig]({img_path})](https://example.test/outer.png)',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
         assert updated.status_code == 200, inactive_md
@@ -333,6 +347,11 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'![Fig](<{img_path}>)',
         f'[![Fig]({img_path})](https://example.test)',
         f'![Fig][ref]\n\n[ref]: {img_path}',
+        # Round 2 F2: blockquote reference definitions (single and multi-line) and after other defs.
+        f'> ![Fig][a]\n>\n> [a]: {img_path}',
+        f'> ![Fig][a]\n>\n> [a]:\n>   {img_path}',
+        f'![Fig][a]\n\n[other]: https://example.com\n[a]: {img_path}',
+        f'![Fig][a]\n\n[a]:\n  {img_path}',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': active_md})
         assert updated.status_code == 200, active_md

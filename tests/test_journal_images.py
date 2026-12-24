@@ -427,6 +427,11 @@ def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(a
                          'old_text': 'TEMPabc', 'new_text': 'upload://a'}},
         {'family_note': {'family': 'F', 'version': ver, 'operation': 'append',
                          'new_text': '![Fig][r]\n\n[r]: upload://a'}},
+        # Round 2 F2: blockquote reference placeholder without attached file must be rejected.
+        {'family_note': {'family': 'F', 'version': ver, 'operation': 'append',
+                         'new_text': '> ![Fig][r]\n>\n> [r]: upload://a'}},
+        {'family_note': {'family': 'F', 'version': ver, 'operation': 'append',
+                         'new_text': '> ![Fig][r]\n>\n> [r]:\n>   upload://a'}},
     ):
         assert app.test_client().post('/api/proposals', headers=writer, json=payload).status_code == 400
     assert not chat_history.list_conversations()
@@ -437,12 +442,16 @@ def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(a
     })
     assert code_ok.status_code == 202
 
-    # F4: multipart replace creating concatenated/non-renderable or code-fenced image refs is rejected.
+    # F4 & Round 2 F1: multipart uploads in inactive contexts (concat, list-fenced code, link title, math) rejected.
     for op_args in (
         {'operation': 'replace', 'old_text': 'TEMP', 'new_text': 'upload://a'},
         {'operation': 'replace', 'old_text': '![Fig](TEMP', 'new_text': '![Fig](upload://a'},
         {'operation': 'replace', 'old_text': 'SLOT', 'new_text': '![Fig](upload://a)'},
         {'operation': 'append', 'new_text': 'bare upload://a text'},
+        {'operation': 'append', 'new_text': '- ~~~\n  ![x](upload://a)\n  ~~~'},
+        {'operation': 'append', 'new_text': '[link](https://example.test "![x](upload://a)")'},
+        {'operation': 'append', 'new_text': '$$\n![x](upload://a)\n$$'},
+        {'operation': 'append', 'new_text': '$![x](upload://a)$'},
     ):
         res = app.test_client().post('/api/proposals', headers=writer, data={
             'payload': json.dumps({'family_note': {'family': 'F', 'version': ver, **op_args}}),
@@ -450,6 +459,40 @@ def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(a
         })
         assert res.status_code == 400, op_args
     assert _proposal_image_count() == 0
+
+    # Round 2 F2: valid blockquote reference-style upload works end-to-end (202 -> confirm -> token read 200).
+    bq_up = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': json.dumps({'family_note': {
+            'family': 'F', 'version': ver, 'operation': 'append',
+            'new_text': '> ![Fig][bqref]\n>\n> [bqref]:\n>   upload://a',
+        }}),
+        'a': (BytesIO(png), 'bq.png'),
+    })
+    assert bq_up.status_code == 202
+    bq_img = bq_up.json['images'][0]
+    inbox = client.get('/api/chat/conversations/' + bq_up.json['conversation_id']).json
+    bq_tok = inbox['messages'][-1]['proposal']['token']
+    confirmed = client.post('/api/chat/confirm', json={'token': bq_tok})
+    assert confirmed.status_code == 200
+    assert '> [bqref]:\n>   ' + bq_img['url'] in confirmed.json['note']['content']
+    assert app.test_client().get(bq_img['url'], headers=writer).status_code == 200
+    assert app.test_client().head(bq_img['url'], headers=writer).status_code == 200
+
+    # Round 2 F3: near-limit unclosed image/code/math/title markers scan in linear time (< 1s).
+    import time
+    import family_notes
+    for pathological in (
+        '![' * 45000,
+        '`' * 90000,
+        '$a' * 45000,
+        '[a](u "' * 12000 + '\n\n',
+        '$$\n' * 30000,
+    ):
+        t0 = time.perf_counter()
+        active, uploads = family_notes.inspect_markdown_images(pathological)
+        elapsed = time.perf_counter() - t0
+        assert active == set() and uploads == []
+        assert elapsed < 1.0, (len(pathological), elapsed)
 
     # F6: cleanup query drives from proposal_images and probes chat_messages via index (no full chat_messages scan).
     conn = models.get_db()

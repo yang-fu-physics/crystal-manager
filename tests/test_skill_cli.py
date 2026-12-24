@@ -80,12 +80,38 @@ def test_cli_multipart_and_journal_image_validation(tmp_path):
         with pytest.raises(SystemExit):
             cli.encode_multipart_proposal(raw, specs)
 
-    # F3: CLI without --image rejects family_note with active upload:// placeholder.
+    # F3 & Round 2 F4: CLI and server agree across reference-style, multiline, blockquote, and inactive Markdown.
+    import family_notes
+    shared_cases = [
+        ('![[DEMO-001]](upload://fig1)', ['fig1']),
+        ('![x][a]\n\n[other]: https://example.com\n[a]: upload://a', ['a']),
+        ('![x][a]\n\n[a]:\n  upload://a', ['a']),
+        ('> ![x][a]\n>\n> [a]: upload://a', ['a']),
+        ('> ![x][a]\n>\n> [other]: https://example.com\n> [a]:\n>   upload://a', ['a']),
+        ('- ~~~\n  ![x](upload://a)\n  ~~~', []),
+        ('[link](https://example.test "![x](upload://a)")', []),
+        ('$$\n![x](upload://a)\n$$', []),
+        ('`![a](upload://fig1)`', []),
+        ('```\n![a](upload://fig1)\n```', []),
+    ]
+    for md, expected in shared_cases:
+        srv = [ref for _, _, ref in family_notes.upload_image_spans(md)]
+        got = cli.extract_upload_image_refs(md)
+        assert srv == expected, (md, srv)
+        assert got == expected, (md, got)
+
+    # Round 2 F4: CLI accepts reference-style upload after another ref def and multiline ref def.
+    for ref_md in (
+        '![x][a]\n\n[other]: https://example.com\n[a]: upload://a',
+        '![x][a]\n\n[a]:\n  upload://a',
+        '> ![x][a]\n>\n> [a]: upload://a',
+    ):
+        raw = json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create', 'new_text': ref_md}})
+        body, ctype = cli.encode_multipart_proposal(raw, [f'a={img}'])
+        assert ctype.startswith('multipart/form-data; boundary=crystal-') and body
+
     prop_file = tmp_path / 'unbound.json'
     prop_file.write_text(valid_note, encoding='utf-8')
-    assert cli.extract_upload_image_refs('![[DEMO-001]](upload://fig1)') == ['fig1']
-    assert cli.extract_upload_image_refs('`![a](upload://fig1)`') == []
-    assert cli.extract_upload_image_refs('```\n![a](upload://fig1)\n```') == []
     with pytest.raises(SystemExit, match='no --image flags were provided'):
         import sys
         old_argv = sys.argv
