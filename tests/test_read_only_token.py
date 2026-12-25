@@ -344,6 +344,12 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'[\uFEFF]: {img_path}\n\n![Fig][\uFEFF]',
         f'a $$ ![Fig]({img_path}) $$ b',
         f'[a $b ![Fig]({img_path})](https://example.test) c$',
+        # Round 5 F1-F2: URL whitespace (U+0085/U+001F not trimmed in JS) & table U+FEFF column pruning.
+        f'![Fig](\x85{img_path})',
+        f'![Fig]({img_path}\x85)',
+        f'![Fig](\x1f{img_path})',
+        f'![Fig](&#x85;{img_path})',
+        f'\ufeff| a |\n| --- |\n| data | ![Fig]({img_path}) |',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
         assert updated.status_code == 200, inactive_md
@@ -380,6 +386,10 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'![Fig][fig]\n\n[fig\uFEFF]: {img_path}',
         f'![Fig][a b]\n\n[a\uFEFFb]: {img_path}',
         f'[\uFEFF]: https://example.org/a.png "x\n![Fig]({img_path})\ny"',
+        # Round 5 F1-F2: U+FEFF trimmed from URLs (literal & entity) and U+FEFF before leading table pipe.
+        f'![Fig](&#xFEFF;&#47;api&#47;family-note&#47;images&#47;{key})',
+        f'![Fig](\ufeff{img_path}\ufeff)',
+        f'| a | b |\n| --- | --- |\n\ufeff| data | ![Fig]({img_path}) |',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': active_md})
         assert updated.status_code == 200, active_md

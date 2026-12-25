@@ -120,3 +120,45 @@ def test_cli_multipart_and_server_delegated_validation(app, tmp_path, monkeypatc
         body, ctype = cli.encode_multipart_proposal(raw, [f'a={img}'])
         res = app.test_client().post('/api/proposals', headers=writer, data=body, content_type=ctype)
         assert res.status_code == 202, (ref_md, res.get_data(as_text=True))
+
+
+def test_cli_download_journal_image_command_and_mutual_exclusion(tmp_path, monkeypatch):
+    import sys
+
+    cli = _load_cli()
+    calls = []
+    monkeypatch.setattr(cli, 'http_call', lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setenv('CRYSTAL_MANAGER_URL', 'https://example.test')
+    monkeypatch.setenv('CRYSTAL_READ_TOKEN', 'reader-secret')
+    monkeypatch.delenv('CRYSTAL_WRITE_TOKEN', raising=False)
+
+    image_id = '0123456789abcdef0123456789abcdef'
+    out_path = str(tmp_path / 'fig.png')
+    monkeypatch.setattr(sys, 'argv', ['crystal_api.py', 'download', '--journal-image', image_id, '--out', out_path])
+    cli.main()
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args == (f'https://example.test/api/family-note/images/{image_id}', 'reader-secret')
+    assert kwargs == {'timeout': 30, 'out_file': out_path, 'force': False}
+
+    calls.clear()
+    monkeypatch.setattr(sys, 'argv', [
+        'crystal_api.py', 'download', '--journal-image', f' {image_id} ', '--out', out_path, '--force',
+    ])
+    cli.main()
+    assert calls[0][0] == (f'https://example.test/api/family-note/images/{image_id}', 'reader-secret')
+    assert calls[0][1]['force'] is True
+
+    for bad_argv in (
+        ['crystal_api.py', 'download', '--journal-image', 'NOT-A-VALID-HEX-ID', '--out', out_path],
+        ['crystal_api.py', 'download', '--journal-image', 'A' * 32, '--out', out_path],
+        ['crystal_api.py', 'download', '--journal-image', '../' + 'a' * 29, '--out', out_path],
+        ['crystal_api.py', 'download', '--out', out_path],
+        ['crystal_api.py', 'download', '--journal-image', image_id, '--url', '/api/family-note/images/' + image_id, '--out', out_path],
+        ['crystal_api.py', 'download', '--journal-image', image_id, '--sample', 'S1', '--collection', 'photos', '--attachment', '1', '--out', out_path],
+    ):
+        calls.clear()
+        monkeypatch.setattr(sys, 'argv', bad_argv)
+        with pytest.raises(SystemExit):
+            cli.main()
+        assert not calls

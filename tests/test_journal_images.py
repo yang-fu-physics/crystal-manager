@@ -527,7 +527,7 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     ver_b = client.get('/api/families/B').json['version']
     png = _make_image_bytes('PNG')
 
-    # Round 3 F5 & Round 4 F1-F2: disguised cross-family image paths (escaped, entities, DollarMath, U+FEFF) rejected everywhere.
+    # Round 3 F5, Round 4 F1-F2 & Round 5 F1-F2: disguised cross-family paths rejected everywhere.
     enc_key = f'&#47;api&#47;family-note&#47;images&#47;{KEY}'
     for disguised in (
         f'![x](\\/api\\/family-note\\/images\\/{KEY})',
@@ -536,6 +536,8 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         f'H\u2082$x$![x]({enc_key})$y$',
         f'![x][fig]\n\n[fig\uFEFF]: {enc_key}',
         f'[\uFEFF]: https://example.org/a.png "x\n![x]({enc_key})\ny"',
+        f'![x](&#xFEFF;{enc_key})',
+        f'| a | b |\n| --- | --- |\n\ufeff| data | ![x]({enc_key}) |',
     ):
         assert write(client, 'B', disguised).status_code == 400, disguised
         assert app.test_client().post('/api/proposals', headers=writer, json={
@@ -559,6 +561,9 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         'H\u2082$![Fig](upload://a)$',
         '![Fig][fig]\n\n[fig\uFEFF]: https://example.org/a.png\n[fig]: upload://a',
         '[\uFEFF]: upload://a\n\n![Fig][\uFEFF]',
+        '\ufeff| a |\n| --- |\n| data | ![Fig](upload://a) |',
+        '![Fig](\x85upload://a)',
+        '![Fig](&#xFEFF;upload://a)',
         '![Fig](upload:&#47;&#47;a)',
         '![Fig](upload:\\/\\/a)',
         '![Fig](upload://a&#49;)',
@@ -586,6 +591,12 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         # Round 4 F1-F2: reverse DollarMath and U+FEFF ref label active uploads succeed.
         'H\u2082$x$![ok](upload://a)$y$',
         '![ok][fig]\n\n[fig\uFEFF]: upload://a',
+        # Round 5 F2-F4: U+FEFF table data row, ref label containing upload://, and 4500-digit numeric entity.
+        '| a | b |\n| --- | --- |\n\ufeff| data | ![ok](upload://a) |',
+        '![fig][upload://a]\n\n[upload://a]: upload://a',
+        '![upload://a]\n\n[upload://a]: upload://a',
+        '![fig][foo: upload://a]\n\n[foo: upload://a]: upload://a',
+        f'![ok](upload://a)\n\n&#{"9" * 4500};',
     )):
         ver_cur = client.get('/api/families/B').json['version']
         res = app.test_client().post('/api/proposals', headers=writer, data={
@@ -695,6 +706,16 @@ def test_markdown_image_parser_matches_browser_bundle():
         f'[\uFEFF]: https://example.org/a.png "x\n![a]({p1})\ny"',
         f'| a\uFEFF | b |\n| --- | --- |\n| ![x]({p1}) | c |',
         f'| a | b |\uFEFF\n| --- | --- |\uFEFF\n| ![x]({p1}) | c |\uFEFF',
+        # Round 5 F1-F2 parity cases (URL U+0085/U+001F/U+FEFF trimming and table leading U+FEFF).
+        f'![fig](\x85{p1})',
+        f'![fig]({p1}\x85)',
+        f'![fig](\x1f{p1})',
+        f'![fig](&#x85;{p1})',
+        f'![fig](&#xFEFF;&#47;api&#47;family-note&#47;images&#47;{id1})',
+        f'![fig](\ufeff{p1}\ufeff)',
+        f'\ufeff| a |\n| --- |\n| data | ![fig]({p1}) |',
+        f'| a | b |\n| --- | --- |\n\ufeff| data | ![fig]({p1}) |',
+        f'| a | b |\n| --- | --- |\n\ufeff| data | ![fig](&#47;api&#47;family-note&#47;images&#47;{id1}) |',
     ]
 
     js_script = r"""

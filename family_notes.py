@@ -1,7 +1,6 @@
 """Append-only family journals. The latest snapshot is also the current document."""
 from contextlib import closing
 import hashlib
-import html
 import re
 import secrets
 import uuid
@@ -10,8 +9,15 @@ from io import BytesIO
 from PIL import Image, ImageOps
 from difflib import unified_diff
 from markdown_it import MarkdownIt
-from markdown_it.common.utils import MD_TRIM_CHARS, isWhiteSpace
+from markdown_it.common.normalize_url import normalizeLink as _upstream_normalize_link
+from markdown_it.common.utils import MD_TRIM_CHARS, charStrAt, isStrSpace, isWhiteSpace, unescapeAll
 from markdown_it.rules_block.reference import MAX_LABEL_LENGTH, getNextLine, reference as _upstream_reference
+from markdown_it.rules_block.table import (
+    MAX_AUTOCOMPLETED_CELLS as _TABLE_MAX_AUTOCOMPLETED_CELLS,
+    escapedSplit as _table_escaped_split,
+    getLine as _table_get_line,
+    headerLineRe as _TABLE_HEADER_LINE_RE,
+)
 
 from flask import Blueprint, Response, g, jsonify, request
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
@@ -103,10 +109,164 @@ def _cached_parse_link_label(state, start, disableNested=False):
 
 _JS_TRIM_CHARS = MD_TRIM_CHARS + '\ufeff'
 _JS_TRIM_RE = re.compile('[' + re.escape(_JS_TRIM_CHARS) + ']+')
+_PY_ONLY_STRIP = frozenset('\x1c\x1d\x1e\x1f\x85')
 
 
 def _js_trim(text):
     return text.strip(_JS_TRIM_CHARS)
+
+
+def _js_normalize_link(url):
+    """Normalize destination URLs using JS String.prototype.trim() semantics before mdurl."""
+    trimmed = _js_trim(url)
+    if not trimmed:
+        return ''
+    start = 0
+    end = len(trimmed)
+    while start < end and trimmed[start] in _PY_ONLY_STRIP:
+        start += 1
+    while end > start and trimmed[end - 1] in _PY_ONLY_STRIP:
+        end -= 1
+    if start > 0 or end < len(trimmed):
+        prefix = ''.join(f'%{b:02X}' for b in trimmed[:start].encode('utf-8'))
+        suffix = ''.join(f'%{b:02X}' for b in trimmed[end:].encode('utf-8'))
+        trimmed = prefix + trimmed[start:end] + suffix
+    return _upstream_normalize_link(trimmed)
+
+
+def _js_table_rule(state, startLine, endLine, silent):
+    """Port of markdown-it-py table rule using JS String.prototype.trim() (including U+FEFF)."""
+    tbody_lines = None
+    if startLine + 2 > endLine:
+        return False
+    next_line = startLine + 1
+    if state.sCount[next_line] < state.blkIndent:
+        return False
+    if state.is_code_block(next_line):
+        return False
+
+    pos = state.bMarks[next_line] + state.tShift[next_line]
+    if pos >= state.eMarks[next_line]:
+        return False
+    first_ch = state.src[pos]
+    pos += 1
+    if first_ch not in ('|', '-', ':'):
+        return False
+    if pos >= state.eMarks[next_line]:
+        return False
+    second_ch = state.src[pos]
+    pos += 1
+    if second_ch not in ('|', '-', ':') and not isStrSpace(second_ch):
+        return False
+    if first_ch == '-' and isStrSpace(second_ch):
+        return False
+    while pos < state.eMarks[next_line]:
+        ch = state.src[pos]
+        if ch not in ('|', '-', ':') and not isStrSpace(ch):
+            return False
+        pos += 1
+
+    line_text = _table_get_line(state, startLine + 1)
+    columns = line_text.split('|')
+    aligns = []
+    for i, col in enumerate(columns):
+        t = _js_trim(col)
+        if not t:
+            if i == 0 or i == len(columns) - 1:
+                continue
+            return False
+        if not _TABLE_HEADER_LINE_RE.search(t):
+            return False
+        if charStrAt(t, len(t) - 1) == ':':
+            aligns.append('center' if charStrAt(t, 0) == ':' else 'right')
+        elif charStrAt(t, 0) == ':':
+            aligns.append('left')
+        else:
+            aligns.append('')
+
+    line_text = _js_trim(_table_get_line(state, startLine))
+    if '|' not in line_text:
+        return False
+    if state.is_code_block(startLine):
+        return False
+    columns = _table_escaped_split(line_text)
+    if columns and columns[0] == '':
+        columns.pop(0)
+    if columns and columns[-1] == '':
+        columns.pop()
+    column_count = len(columns)
+    if column_count == 0 or column_count != len(aligns):
+        return False
+    if silent:
+        return True
+
+    old_parent_type = state.parentType
+    state.parentType = 'table'
+    terminator_rules = state.md.block.ruler.getRules('blockquote')
+
+    token = state.push('table_open', 'table', 1)
+    token.map = table_lines = [startLine, 0]
+    token = state.push('thead_open', 'thead', 1)
+    token.map = [startLine, startLine + 1]
+    token = state.push('tr_open', 'tr', 1)
+    token.map = [startLine, startLine + 1]
+    for i, col in enumerate(columns):
+        token = state.push('th_open', 'th', 1)
+        if aligns[i]:
+            token.attrs = {'style': 'text-align:' + aligns[i]}
+        token = state.push('inline', '', 0)
+        token.map = [startLine, startLine + 1]
+        token.content = _js_trim(col)
+        token.children = []
+        state.push('th_close', 'th', -1)
+    state.push('tr_close', 'tr', -1)
+    state.push('thead_close', 'thead', -1)
+
+    autocompleted_cells = 0
+    next_line = startLine + 2
+    while next_line < endLine:
+        if state.sCount[next_line] < state.blkIndent:
+            break
+        if any(rule(state, next_line, endLine, True) for rule in terminator_rules):
+            break
+        line_text = _js_trim(_table_get_line(state, next_line))
+        if not line_text:
+            break
+        if state.is_code_block(next_line):
+            break
+        columns = _table_escaped_split(line_text)
+        if columns and columns[0] == '':
+            columns.pop(0)
+        if columns and columns[-1] == '':
+            columns.pop()
+        autocompleted_cells += column_count - len(columns)
+        if autocompleted_cells > _TABLE_MAX_AUTOCOMPLETED_CELLS:
+            break
+        if next_line == startLine + 2:
+            token = state.push('tbody_open', 'tbody', 1)
+            token.map = tbody_lines = [startLine + 2, 0]
+        token = state.push('tr_open', 'tr', 1)
+        token.map = [next_line, next_line + 1]
+        for i in range(column_count):
+            token = state.push('td_open', 'td', 1)
+            if aligns[i]:
+                token.attrs = {'style': 'text-align:' + aligns[i]}
+            token = state.push('inline', '', 0)
+            token.map = [next_line, next_line + 1]
+            token.content = _js_trim(columns[i]) if i < len(columns) and columns[i] else ''
+            token.children = []
+            state.push('td_close', 'td', -1)
+        state.push('tr_close', 'tr', -1)
+        next_line += 1
+
+    if tbody_lines:
+        state.push('tbody_close', 'tbody', -1)
+        tbody_lines[1] = next_line
+    state.push('table_close', 'table', -1)
+    table_lines[1] = next_line
+    state.parentType = old_parent_type
+    state.line = next_line
+    return True
 
 
 def _js_normalize_reference(label):
@@ -299,8 +459,10 @@ def _browser_dollarmath_plugin(md):
 def _build_journal_markdown(allow_upload=False):
     """Build a MarkdownIt parser aligned 1:1 with static/js/markdown.js and static/js/journal.js."""
     md = MarkdownIt('js-default', {'html': False, 'breaks': True}).use(_browser_dollarmath_plugin)
+    md.block.ruler.at('table', _js_table_rule, {'alt': ['paragraph', 'reference']})
     md.block.ruler.at('reference', _js_reference_rule)
     md.helpers.parseLinkLabel = _cached_parse_link_label
+    md.normalizeLink = _js_normalize_link
     if allow_upload:
         md.validateLink = lambda url: (
             url.startswith('upload://')
@@ -354,6 +516,21 @@ def active_upload_keys(content):
     ]
 
 
+def _is_destination_candidate(content, start):
+    """True only when content[start:] sits where a CommonMark inline or reference destination can begin."""
+    i = start - 1
+    if i >= 0 and content[i] == '<':
+        i -= 1
+    while i >= 0 and content[i] in ' \t\r\n>':
+        i -= 1
+    return (
+        i >= 1
+        and content[i] in ('(', ':')
+        and content[i - 1] == ']'
+        and not _is_escaped_dollar(content, i - 1)
+    )
+
+
 def _upload_image_spans_with_srcs(content):
     """Locate exact literal upload://<key> source spans via unique nonce tagging."""
     orig_srcs = _image_srcs(_UPLOAD_MD, content)
@@ -366,11 +543,15 @@ def _upload_image_spans_with_srcs(content):
         if not UPLOAD_IMAGE_KEY.fullmatch(key) or key == 'payload':
             raise BadRequest('图片占位符格式无效，仅允许字母、数字、点、下划线和连字符')
 
-    occurrences = [(m.start(), m.end(), m.group(1)) for m in _LITERAL_UPLOAD_REF.finditer(content)]
+    occurrences = [
+        (m.start(), m.end(), m.group(1))
+        for m in _LITERAL_UPLOAD_REF.finditer(content)
+        if _is_destination_candidate(content, m.start())
+    ]
     if not occurrences:
         raise BadRequest('图片占位符必须使用字面 upload://<key> 语法，不支持转义或 HTML 实体编码')
 
-    unescaped_content = html.unescape(content)
+    unescaped_content = unescapeAll(content)
     nonce = secrets.token_hex(4)
     while nonce in content or nonce in unescaped_content:
         nonce = secrets.token_hex(4)
