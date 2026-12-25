@@ -96,7 +96,7 @@ python3 scripts/crystal_api.py propose --file ./journal_proposal.json --image fi
    - 提交前**必先读取 `GET /api/families/<name>` 拿到最新 `version`** 并写入 `family_note.version`（空正文同样有 `version`）。
    - `operation` ∈ `create`（仅空正文）、`append`（自动分段）、`replace`（`old_text` 必须字面唯一匹配 1 次）、`rewrite`（整篇重写）。
    - 最终正文 ≤ **100,000** 字符且必须发生变化；Markdown 中用 `[[精确样品编号]]` 链接样品、`$...$`/`$$...$$` 写公式、`- [ ]` 写只读任务，禁用原始 HTML。
-   - **独立插图上传**：`family_note` 支持以 `multipart/form-data`（`payload` JSON + 1–8 个文件字段）随提案上传静态 PNG / JPEG / WebP（单张 ≤ 12 MB、≤ 1200 万像素，整笔 ≤ 100 MB）；正文用 `![说明](upload://<key>)` 引用对应文件字段名，服务端自动重编码并替换为随机 32 位图片 ID。图片先暂存供网页审核预览，确认后随正文原子落库，取消或过期自动清理。修改正文时保留已有 `/api/family-note/images/<id>` 引用，严禁编造或跨体系引用图片 ID。
+   - **独立插图上传**：`family_note` 支持以 `multipart/form-data`（`payload` JSON + 1–8 个文件字段）随提案上传静态 PNG / JPEG / WebP（单张 ≤ 12 MB、≤ 1200 万像素，整笔 ≤ 100 MB）；正文用字面 ASCII 的 `![说明](upload://<key>)`（或引用式 `[ref]: upload://<key>`，不支持转义/HTML 实体编码）引用对应文件字段名，服务端统一解析校验、自动重编码并替换为随机 32 位图片 ID。图片先暂存供网页审核预览，确认后随正文原子落库，取消或过期自动清理。修改正文时保留已有 `/api/family-note/images/<id>` 引用，严禁编造或跨体系引用图片 ID。
 
 ---
 

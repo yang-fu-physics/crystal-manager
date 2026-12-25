@@ -161,8 +161,8 @@
 ### 独立插图上传与读取规则
 - **读取已有插图**：从 `GET /api/families/<family>` 的 `content` 中提取 `/api/family-note/images/<32位十六进制ID>`，使用只读或读写令牌 `GET`/`HEAD` 下载；仅当前正文引用的插图可下载（仅存于历史版本的插图返回 `404`）。
 - **随提案上传新插图**：
-  1. 在 `family_note.new_text` 中以 Markdown 图片语法引用占位符，例如 `![相图](upload://phase_diagram)`（同一占位符可在正文中重复引用）；
-  2. 以 `multipart/form-data` 提交表单字段 `payload`（JSON）及与占位符同名的文件字段 `phase_diagram`（1–8 张静态 PNG / JPEG / WebP，单张 ≤ 12 MB、≤ 1200 万像素）；
+  1. 在 `family_note.new_text` 中以字面 ASCII 的 Markdown 图片语法引用占位符，例如 `![相图](upload://phase_diagram)`（同一占位符可在正文中重复引用，亦支持引用式链接 `[ref]: upload://phase_diagram`，不支持反斜杠转义或 HTML 实体编码）；
+  2. 以 `multipart/form-data` 提交表单字段 `payload`（JSON）及与占位符同名的文件字段 `phase_diagram`（1–8 张静态 PNG / JPEG / WebP，单张 ≤ 12 MB、≤ 1200 万像素；辅助脚本只做基础文件、字段名与大小检查，最终 Markdown 占位符匹配由服务端统一校验）；
   3. 服务端按 EXIF 纠正方向、剥离元数据并重编码，分配全新 32 位随机 ID 并将 `upload://<key>` 替换为 `/api/family-note/images/<id>`（展开后正文仍须 ≤ 100,000 字符）；
   4. 图片先存入暂存表 `proposal_images`，仅已登录网页操作者在审核卡片中可预览（`/api/chat/proposal-images/<id>`）；点击「确认保存」后，插图与新版本正文在同一事务内原子写入 `family_images` 和 `family_versions` 并清理暂存副本；取消或 30 分钟过期后自动清理，不污染 `family_images`。
   5. 修改正文时可同时保留该体系已有的 `/api/family-note/images/<已有ID>` 引用，仍严禁编造或跨体系引用其他体系的图片 ID（提交即报 `400`）。

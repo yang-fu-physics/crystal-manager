@@ -56,76 +56,67 @@ def test_cli_multipart_proposal_roundtrip_and_journal_image_download(app, client
     assert downloaded.status_code == 200 and downloaded.mimetype == 'image/png'
 
 
-def test_cli_multipart_and_journal_image_validation(tmp_path):
+def test_cli_multipart_and_server_delegated_validation(app, tmp_path, monkeypatch):
     cli = _load_cli()
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'DEMO-001', 'family': 'FeSe'})
+    version = app.test_client().get('/api/families/FeSe', headers=writer).json['version']
+
     img = tmp_path / 'ok.png'
     Image.new('RGB', (8, 8), 'red').save(img, 'PNG')
     valid_note = json.dumps({
-        'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create', 'new_text': '![a](upload://a)'}
+        'family_note': {'family': 'FeSe', 'version': version, 'operation': 'create', 'new_text': '![a](upload://a)'}
     })
+
+    # Local zero-dependency CLI validation: JSON shape, --image format/key/duplicate/count/existence.
     for raw, specs in [
+        ('{bad-json', [f'a={img}']),
         (json.dumps({'operations': []}), [f'a={img}']),
+        (json.dumps({'family_note': {'family': 'FeSe', 'version': version, 'operation': 'create', 'new_text': 123}}),
+         [f'a={img}']),
         (valid_note, ['missing_equals']),
         (valid_note, [f'bad/key={img}']),
-        (valid_note, [f'other={img}']),
+        (valid_note, [f'payload={img}']),
         (valid_note, [f'a={tmp_path / "missing.png"}']),
         (valid_note, [f'a={img}', f'a={img}']),
-        (json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create',
-                                     'new_text': '![a](upload://a) ![b](upload://b)'}}), [f'a={img}']),
-        (json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create',
-                                     'new_text': '![a](upload://../bad)'}}), [f'a={img}']),
-        (json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create',
-                                     'new_text': 'bare upload://a text'}}), [f'a={img}']),
+        (valid_note, [f'k{i}={img}' for i in range(9)]),
     ]:
         with pytest.raises(SystemExit):
             cli.encode_multipart_proposal(raw, specs)
 
-    # F3 & Round 2 F4: CLI and server agree across reference-style, multiline, blockquote, and inactive Markdown.
-    import family_notes
-    shared_cases = [
-        ('![[DEMO-001]](upload://fig1)', ['fig1']),
-        ('![x][a]\n\n[other]: https://example.com\n[a]: upload://a', ['a']),
-        ('![x][a]\n\n[a]:\n  upload://a', ['a']),
-        ('> ![x][a]\n>\n> [a]: upload://a', ['a']),
-        ('> ![x][a]\n>\n> [other]: https://example.com\n> [a]:\n>   upload://a', ['a']),
-        ('- ~~~\n  ![x](upload://a)\n  ~~~', []),
-        ('[link](https://example.test "![x](upload://a)")', []),
-        ('$$\n![x](upload://a)\n$$', []),
-        ('`![a](upload://fig1)`', []),
-        ('```\n![a](upload://fig1)\n```', []),
-    ]
-    for md, expected in shared_cases:
-        srv = [ref for _, _, ref in family_notes.upload_image_spans(md)]
-        got = cli.extract_upload_image_refs(md)
-        assert srv == expected, (md, srv)
-        assert got == expected, (md, got)
+    # Markdown placeholder matching is delegated to the server: CLI encodes valid multipart
+    # and server returns clear 400 errors for mismatched/missing/inactive/invalid placeholders.
+    for md, specs, expected_substr in [
+        ('![a](upload://a)', [f'other={img}'], 'other'),
+        ('![a](upload://a) ![b](upload://b)', [f'a={img}'], 'upload://b'),
+        ('![a](upload://../bad)', [f'a={img}'], '占位符'),
+        ('bare upload://a text', [f'a={img}'], 'a'),
+        ('- ~~~\n  ![x](upload://a)\n  ~~~', [f'a={img}'], 'a'),
+        ('[link](https://example.test "![x](upload://a)")', [f'a={img}'], 'a'),
+        ('$$\n![x](upload://a)\n$$', [f'a={img}'], 'a'),
+    ]:
+        raw = json.dumps({'family_note': {'family': 'FeSe', 'version': version, 'operation': 'create', 'new_text': md}})
+        body, ctype = cli.encode_multipart_proposal(raw, specs)
+        res = app.test_client().post('/api/proposals', headers=writer, data=body, content_type=ctype)
+        assert res.status_code == 400, (md, res.get_data(as_text=True))
+        assert expected_substr in res.json['error'], (md, res.json)
 
-    # Round 2 F4: CLI accepts reference-style upload after another ref def and multiline ref def.
+    # Pure JSON with unbound upload:// placeholder is rejected cleanly by the server with key detail.
+    json_res = app.test_client().post('/api/proposals', headers=writer, data=valid_note.encode('utf-8'),
+                                      content_type='application/json; charset=utf-8')
+    assert json_res.status_code == 400
+    assert 'upload://a' in json_res.json['error']
+
+    # Valid CommonMark reference-style, multiline, blockquote, and post-ATX-heading uploads roundtrip via CLI -> server.
     for ref_md in (
+        '![[DEMO-001]](upload://a)',
         '![x][a]\n\n[other]: https://example.com\n[a]: upload://a',
         '![x][a]\n\n[a]:\n  upload://a',
         '> ![x][a]\n>\n> [a]: upload://a',
+        '# Results\n[a]: upload://a\n\n![x][a]',
     ):
-        raw = json.dumps({'family_note': {'family': 'FeSe', 'version': 'v', 'operation': 'create', 'new_text': ref_md}})
+        raw = json.dumps({'family_note': {'family': 'FeSe', 'version': version, 'operation': 'create', 'new_text': ref_md}})
         body, ctype = cli.encode_multipart_proposal(raw, [f'a={img}'])
-        assert ctype.startswith('multipart/form-data; boundary=crystal-') and body
-
-    prop_file = tmp_path / 'unbound.json'
-    prop_file.write_text(valid_note, encoding='utf-8')
-    with pytest.raises(SystemExit, match='no --image flags were provided'):
-        import sys
-        old_argv = sys.argv
-        try:
-            sys.argv = ['crystal_api.py', '--base-url', 'https://example.test', 'propose', '--file', str(prop_file)]
-            import os
-            old_tok = os.environ.get('CRYSTAL_WRITE_TOKEN')
-            os.environ['CRYSTAL_WRITE_TOKEN'] = 'test-write-token'
-            try:
-                cli.main()
-            finally:
-                if old_tok is None:
-                    os.environ.pop('CRYSTAL_WRITE_TOKEN', None)
-                else:
-                    os.environ['CRYSTAL_WRITE_TOKEN'] = old_tok
-        finally:
-            sys.argv = old_argv
+        res = app.test_client().post('/api/proposals', headers=writer, data=body, content_type=ctype)
+        assert res.status_code == 202, (ref_md, res.get_data(as_text=True))

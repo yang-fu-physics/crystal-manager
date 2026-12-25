@@ -478,21 +478,25 @@ def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(a
     assert app.test_client().get(bq_img['url'], headers=writer).status_code == 200
     assert app.test_client().head(bq_img['url'], headers=writer).status_code == 200
 
-    # Round 2 F3: near-limit unclosed image/code/math/title markers scan in linear time (< 1s).
+    # Round 2 F3 & Round 3 F7: near-limit pathological inputs scan well under 1s on both parsers.
     import time
     import family_notes
     for pathological in (
         '![' * 45000,
+        '![' * 44999 + ']',
+        '![' * 22000 + ']' * 22000,
+        '[a](x' * 20000,
+        '$x$\n' * 25000,
         '`' * 90000,
         '$a' * 45000,
         '[a](u "' * 12000 + '\n\n',
         '$$\n' * 30000,
     ):
-        t0 = time.perf_counter()
-        active, uploads = family_notes.inspect_markdown_images(pathological)
-        elapsed = time.perf_counter() - t0
-        assert active == set() and uploads == []
-        assert elapsed < 1.0, (len(pathological), elapsed)
+        for fn, expected in ((family_notes.active_image_refs, set()), (family_notes.upload_image_spans, [])):
+            t0 = time.perf_counter()
+            assert fn(pathological) == expected
+            elapsed = time.perf_counter() - t0
+            assert elapsed < 1.0, (fn.__name__, len(pathological), elapsed)
 
     # F6: cleanup query drives from proposal_images and probes chat_messages via index (no full chat_messages scan).
     conn = models.get_db()
@@ -507,3 +511,202 @@ def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(a
         conn.close()
     assert not any('SCAN chat_messages' in step or 'SCAN m' in step for step in plan), plan
     assert any('SEARCH m' in step for step in plan), plan
+
+
+def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, monkeypatch):
+    import json
+    import chat_history
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    for fam in ('A', 'B'):
+        models.create_sample({'id': fam, 'family': fam})
+    upload(client, 'A')
+    ver_b = client.get('/api/families/B').json['version']
+    png = _make_image_bytes('PNG')
+
+    # Round 3 F5: backslash-escaped and HTML-entity-encoded cross-family image paths are rejected everywhere.
+    for disguised in (
+        f'![x](\\/api\\/family-note\\/images\\/{KEY})',
+        f'![x](&#47;api&#47;family-note&#47;images&#47;{KEY})',
+        f'![x][r]\n\n[r]: &#47;api&#47;family-note&#47;images&#47;{KEY}',
+    ):
+        assert write(client, 'B', disguised).status_code == 400, disguised
+        assert app.test_client().post('/api/proposals', headers=writer, json={
+            'family_note': {'family': 'B', 'version': ver_b, 'operation': 'create', 'new_text': disguised},
+        }).status_code == 400, disguised
+        assert app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'B', 'version': ver_b, 'operation': 'create', 'new_text': disguised + '\n![ok](upload://a)',
+            }}),
+            'a': (BytesIO(png), 'a.png'),
+        }).status_code == 400, disguised
+
+    # Round 3 F1-F4 & escaped upload:// rejected in multipart mode.
+    for bad_md in (
+        '-     ![Fig](upload://a)',
+        '[r]: https://example.com "intro\n![Fig](upload://a)\nend"\n\n[text][r]',
+        '![fig][missing]\n\n[fig]: upload://a',
+        '- ![foo\n- bar](upload://a)',
+        '![Fig\n\ncaption](upload://a)',
+        '![Fig](upload:&#47;&#47;a)',
+        '![Fig](upload:\\/\\/a)',
+        '![Fig](upload://a&#49;)',
+        '![Fig](upload://a\\.png)',
+        f'[x](upload://nope "![y](/api/family-note/images/{KEY})") ![z](upload://a)',
+    ):
+        res = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'B', 'version': ver_b, 'operation': 'create', 'new_text': bad_md,
+            }}),
+            'a': (BytesIO(png), 'a.png'),
+        })
+        assert res.status_code == 400, bad_md
+    assert _proposal_image_count() == 0 and not chat_history.list_conversations()
+
+    # Round 3 F2, F4, F6 & nested/query upload edge cases succeed end-to-end.
+    for idx, good_md in enumerate((
+        '# Results\n[a]: upload://a\n\n![Fig][a]',
+        '[r]: upload://a "intro\nmore\nend"\n\n![Fig][r]',
+        '`open\n\n![Fig](upload://a)\n\nclose`',
+        '![![inner](upload://a)](upload://a)',
+        '![ok](upload://a) ![ext](https://example.test/?u=upload://a)',
+    )):
+        ver_cur = client.get('/api/families/B').json['version']
+        res = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'B', 'version': ver_cur, 'operation': 'create' if idx == 0 else 'rewrite', 'new_text': good_md,
+            }}),
+            'a': (BytesIO(png), f'ok_{idx}.png'),
+        })
+        assert res.status_code == 202, (good_md, res.get_data(as_text=True))
+        img_url = res.json['images'][0]['url']
+        inbox = client.get('/api/chat/conversations/' + res.json['conversation_id']).json
+        tok = inbox['messages'][-1]['proposal']['token']
+        confirmed = client.post('/api/chat/confirm', json={'token': tok})
+        assert confirmed.status_code == 200, good_md
+        if idx == 3:
+            assert confirmed.json['note']['content'] == f'![![inner](upload://a)]({img_url})'
+        elif idx == 4:
+            assert 'https://example.test/?u=upload://a' in confirmed.json['note']['content']
+        assert app.test_client().get(img_url, headers=writer).status_code == 200
+        assert app.test_client().head(img_url, headers=writer).status_code == 200
+
+
+def test_markdown_image_parser_matches_browser_bundle():
+    """Differential parity test: Python family_notes.active_image_refs == bundled browser markdown-it + dollarmath."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import family_notes
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not available for JS/Python parity test')
+
+    root = Path(__file__).resolve().parent.parent
+    id1 = '1' * 32
+    id2 = '2' * 32
+    p1 = '/api/family-note/images/' + id1
+    p2 = '/api/family-note/images/' + id2
+
+    corpus = [
+        f'![a]({p1})',
+        f'![a]({p1} "title")',
+        f'![a](<{p1}>)',
+        f'![[S-01]]({p1})',
+        f'[![a]({p1})](https://example.test)',
+        f'![![inner]({p1})]({p2})',
+        f'![![inner]({p1})](https://example.test/x.png)',
+        f'[link]({p1})',
+        f'![a]({p1}.png)',
+        f'![a]({p1}?x=1)',
+        f'![a](https://example.test{p1})',
+        f'`![a]({p1})`',
+        f'```\n![a]({p1})\n```',
+        f'~~~\n![a]({p1})\n~~~',
+        f'    ![a]({p1})',
+        f'-     ![a]({p1})',
+        f'- ~~~\n  ![a]({p1})\n  ~~~',
+        f'1. ```\n   ![a]({p1})\n   ```',
+        f'- > ~~~\n  > ![a]({p1})\n  > ~~~',
+        f'>     ![a]({p1})',
+        f'> ![a][r]\n>\n> [r]: {p1}',
+        f'> ![a][r]\n>\n> [r]:\n>   {p1}',
+        f'[r]: https://example.com "intro\n![a]({p1})\nend"\n\n[text][r]',
+        f'[r]: {p1} "intro\nmore\nend"\n\n![a][r]',
+        f'![fig][missing]\n\n[fig]: {p1}',
+        f'![fig][]\n\n[fig]: {p1}',
+        f'![fig]\n\n[fig]: {p1}',
+        f'- ![foo\n- bar]({p1})',
+        f'![Fig\n\ncaption]({p1})',
+        f'`open\n\n![Fig]({p1})\n\nclose`',
+        f'$$\n![a]({p1})\n$$',
+        f'$$![a]({p1})$$',
+        f'$![a]({p1})$',
+        f'$ ![a]({p1}) $',
+        f'$$\nx\n\n![a]({p1})\n$$',
+        f'> $$\n> ![a]({p1})\n> $$',
+        f'- $$\n  ![a]({p1})\n  $$',
+        f'# Results\n[a]: {p1}\n\n![Fig][a]',
+        f'---\n[a]: {p1}\n\n![Fig][a]',
+        f'[a](javascript:x "![Fig]({p1})")',
+        f'[a](https://example.test "![Fig]({p1})")',
+        f'![a](&#47;api&#47;family-note&#47;images&#47;{id1})',
+        f'![a](\\/api\\/family-note\\/images\\/{id1})',
+        f'\\![a]({p1})',
+        f'<https://example.test/?x=![a]({p1})>',
+        f'| col |\n| --- |\n| ![a]({p1}) |',
+    ]
+
+    js_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const root = process.argv[1];
+const corpus = JSON.parse(fs.readFileSync(0, 'utf8'));
+const sandbox = {
+  katex: { renderToString: s => s },
+  console,
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.self = sandbox;
+vm.createContext(sandbox);
+for (const rel of [
+  'static/js/vendor/markdown-it.umd.min.js',
+  'static/js/vendor/markdown-it-dollarmath.umd.min.js',
+  'static/js/markdown.js',
+]) {
+  vm.runInContext(fs.readFileSync(path.join(root, rel), 'utf8'), sandbox, { filename: rel });
+}
+const out = vm.runInContext(`
+  (() => {
+    const jm = Object.create(safeMarkdown);
+    jm.validateLink = url => journalImagePath.test(url) || safeMarkdown.validateLink(url);
+    return (docs) => docs.map(doc => {
+      const ids = new Set();
+      const html = jm.render(doc, { journalImages: new Map() });
+      const re = /<img class="journal-image"[^>]* src="\\/api\\/family-note\\/images\\/([a-f0-9]{32})"/g;
+      let m;
+      while ((m = re.exec(html)) !== null) ids.add(m[1]);
+      return Array.from(ids).sort();
+    });
+  })()
+`, sandbox)(corpus);
+process.stdout.write(JSON.stringify(out));
+"""
+    proc = subprocess.run(
+        [node, '-e', js_script, str(root)],
+        input=json.dumps(corpus),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    js_results = json.loads(proc.stdout)
+    assert len(js_results) == len(corpus)
+    for md, js_ids in zip(corpus, js_results):
+        py_ids = sorted(family_notes.active_image_refs(md))
+        assert py_ids == js_ids, f'Parity mismatch for {md!r}: python={py_ids}, js={js_ids}'

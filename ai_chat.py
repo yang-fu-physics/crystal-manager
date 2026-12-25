@@ -329,18 +329,30 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
     staged_ids = [image['id'] for image in staged_images]
-    active_after, after_uploads = family_notes.inspect_markdown_images(after)
+    active_after = family_notes.active_image_refs(after)
     if staged_ids and not set(staged_ids).issubset(active_after):
         raise BadRequest('上传的图片必须在最终正文中以有效的 Markdown 插图语法引用')
+    after_uploads = set(family_notes.active_upload_keys(after))
     if after_uploads:
-        before_upload_refs = {ref for _, _, ref in family_notes.upload_image_spans(before)} if before else set()
-        if any(ref not in before_upload_refs for _, _, ref in after_uploads):
-            raise BadRequest('检测到未附带图片文件的 upload:// 插图占位符，请使用 multipart/form-data 上传对应图片')
-    if not staged_ids and 'upload://' in new and family_notes.upload_image_spans(new):
-        raise BadRequest('检测到未附带图片文件的 upload:// 插图占位符，请使用 multipart/form-data 上传对应图片')
-    if family_notes.IMAGE_REF.search(after):
+        before_uploads = set(family_notes.active_upload_keys(before)) if before else set()
+        unbound = sorted(after_uploads - before_uploads)
+        if unbound:
+            raise BadRequest(
+                '检测到未附带图片文件的插图占位符 '
+                + ', '.join('upload://' + key for key in unbound)
+                + '，请使用 multipart/form-data 上传对应图片'
+            )
+    if not staged_ids:
+        new_uploads = sorted(set(family_notes.active_upload_keys(new)))
+        if new_uploads:
+            raise BadRequest(
+                '检测到未附带图片文件的插图占位符 '
+                + ', '.join('upload://' + key for key in new_uploads)
+                + '，请使用 multipart/form-data 上传对应图片'
+            )
+    if active_after or family_notes.IMAGE_REF.search(after):
         with closing(models.get_db()) as conn:
-            family_notes.validate_images(conn, family, after, allowed_ids=set(staged_ids))
+            family_notes.validate_images(conn, family, after, allowed_ids=set(staged_ids), active_ids=active_after)
     if before == after:
         raise BadRequest('研究记录没有变化')
     card = dict(kind='family_note', family=family, operation=operation)

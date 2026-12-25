@@ -331,6 +331,12 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'- $$\n  ![Fig]({img_path})\n  $$',
         f'>     ![Fig]({img_path})',
         f'![![Fig]({img_path})](https://example.test/outer.png)',
+        # Round 3 F1-F4: list-item indented code, multiline ref-def title, explicit missing ref, cross-block images.
+        f'-     ![Fig]({img_path})',
+        f'[r]: https://example.com "intro\n![Fig]({img_path})\nend"\n\n[text][r]',
+        f'![fig][missing]\n\n[fig]: {img_path}',
+        f'- ![foo\n- bar]({img_path})',
+        f'![Fig\n\ncaption]({img_path})',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
         assert updated.status_code == 200, inactive_md
@@ -352,6 +358,15 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'> ![Fig][a]\n>\n> [a]:\n>   {img_path}',
         f'![Fig][a]\n\n[other]: https://example.com\n[a]: {img_path}',
         f'![Fig][a]\n\n[a]:\n  {img_path}',
+        # Round 3 F2, F4, F6: multiline ref-def title, cross-paragraph backtick, blank-line math, rejected scheme, ATX heading.
+        f'[r]: {img_path} "intro\nmore\nend"\n\n![Fig][r]',
+        f'`open\n\n![Fig]({img_path})\n\nclose`',
+        f'$$\nx\n\n![Fig]({img_path})\n$$',
+        f'[a](javascript:x "![Fig]({img_path})")',
+        f'# Results\n[a]: {img_path}\n\n![Fig][a]',
+        f'---\n[a]: {img_path}\n\n![Fig][a]',
+        f'![Fig](&#47;api&#47;family-note&#47;images&#47;{key})',
+        f'![Fig](\\/api\\/family-note\\/images\\/{key})',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': active_md})
         assert updated.status_code == 200, active_md
