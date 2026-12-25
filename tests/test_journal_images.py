@@ -377,6 +377,50 @@ def test_external_proposal_image_validation_merge_and_conflict(app, client, monk
             content_type='multipart/form-data; boundary=' + boundary.decode('ascii'),
         )
         assert raw_res.status_code == 400
+    # Round 9 F2 & F4: truncated multipart (missing closing boundary / truncated trailing file) and nameless file part return 400.
+    valid_payload_bytes = json.dumps({'family_note': {
+        'family': 'A', 'version': ver_a, 'operation': 'append', 'new_text': '![ok](upload://f1)',
+    }}).encode('utf-8')
+    for malformed_multipart in (
+        # Missing closing `--boundary--` (ends with normal boundary).
+        (
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; name="payload"\r\n'
+            b'Content-Type: application/json; charset=utf-8\r\n\r\n' + valid_payload_bytes + b'\r\n'
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; name="f1"; filename="a.png"\r\n'
+            b'Content-Type: image/png\r\n\r\n' + png + b'\r\n'
+            b'--' + boundary + b'\r\n'
+        ),
+        # Truncated trailing duplicate file part after valid payload + f1.
+        (
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; name="payload"\r\n'
+            b'Content-Type: application/json; charset=utf-8\r\n\r\n' + valid_payload_bytes + b'\r\n'
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; name="f1"; filename="a.png"\r\n'
+            b'Content-Type: image/png\r\n\r\n' + png + b'\r\n'
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; name="f1"; filename="dup.png"\r\n'
+            b'Content-Type: image/png\r\n\r\n' + png[:8]
+        ),
+        # File part with filename but missing name parameter (Werkzeug emits name=None).
+        (
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; name="payload"\r\n'
+            b'Content-Type: application/json; charset=utf-8\r\n\r\n' + valid_payload_bytes + b'\r\n'
+            b'--' + boundary + b'\r\n'
+            b'Content-Disposition: form-data; filename="nameless.png"\r\n'
+            b'Content-Type: image/png\r\n\r\n' + png + b'\r\n'
+            b'--' + boundary + b'--\r\n'
+        ),
+    ):
+        bad_mp_res = app.test_client().post(
+            '/api/proposals', headers=writer, data=malformed_multipart,
+            content_type='multipart/form-data; boundary=' + boundary.decode('ascii'),
+        )
+        assert bad_mp_res.status_code == 400
+    assert _proposal_image_count() == 0 and not chat_history.list_conversations()
     assert app.test_client().post(
         '/api/proposals', headers=writer,
         data=('{"family_note": {"family": "A", "version": "' + ver_a + '", "operation": "append", "new_text": "bad\\ud800"}}').encode('utf-8'),
@@ -716,6 +760,18 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
             f'![old][ref] `SLOT`\n\n[ref]: {PATH}',
             {'family': 'A', 'operation': 'replace', 'old_text': 'SLOT', 'new_text': '![old][ref]`\n\n[ref]: upload://a\n\n`'},
         ),
+        # Round 9 F1: list indentation swaps active image with indented code example inside new_text (same count=1).
+        (
+            '-     SLOT',
+            {'family': 'A', 'operation': 'replace', 'old_text': 'SLOT',
+             'new_text': '![new][r]\n\n  text\n\n    ![example][r]\n\n[r]: upload://a'},
+        ),
+        # Same-line backtick flip swaps two identically named references inside new_text.
+        (
+            '`SLOT',
+            {'family': 'A', 'operation': 'replace', 'old_text': 'SLOT',
+             'new_text': '![same][r]` ![same][r]`\n\n[r]: upload://a'},
+        ),
     ):
         assert write(client, 'A', base_text).status_code == 200
         op_body['version'] = client.get('/api/families/A').json['version']
@@ -725,7 +781,7 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         })
         assert hijacked.status_code == 400, (base_text, op_body)
 
-    # Round 8 F2: reusing an already-present upload:// key in JSON replace must be rejected, while unrelated edits pass.
+    # Round 8 F2 & Round 9 F3/F5: unbound upload:// transfer/duplication rejected, fenced-code replace & unrelated edits allowed.
     assert write(client, 'A', '![old](upload://a)\n\n![new](TEMP)').status_code == 200
     ver_dup = client.get('/api/families/A').json['version']
     assert app.test_client().post('/api/proposals', headers=writer, json={
@@ -734,6 +790,34 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     assert app.test_client().post('/api/proposals', headers=writer, json={
         'family_note': {'family': 'A', 'version': ver_dup, 'operation': 'append', 'new_text': 'unrelated note'},
     }).status_code == 202
+
+    # Round 9 F3: renaming existing ref def moves unbound placeholder to a new image position (total count still 1) -> 400.
+    assert write(client, 'A', '![old][r]\n\n![new][s]\n\n[r]: upload://a').status_code == 200
+    ver_move = client.get('/api/families/A').json['version']
+    assert app.test_client().post('/api/proposals', headers=writer, json={
+        'family_note': {'family': 'A', 'version': ver_move, 'operation': 'replace',
+                        'old_text': '[r]: upload://a', 'new_text': '[s]: upload://a'},
+    }).status_code == 400
+
+    # Round 9 F5: replacing text inside an existing fenced code block with literal upload:// example is allowed -> 202.
+    assert write(client, 'A', '~~~md\nSLOT\n~~~').status_code == 200
+    ver_fence = client.get('/api/families/A').json['version']
+    assert app.test_client().post('/api/proposals', headers=writer, json={
+        'family_note': {'family': 'A', 'version': ver_fence, 'operation': 'replace',
+                        'old_text': 'SLOT', 'new_text': '![new](upload://a)'},
+    }).status_code == 202
+
+    # Table cell with preceding code-span example + real upload image in next cell succeeds at exact offset.
+    assert write(client, 'A', '| example | actual |\n| --- | --- |\n| `![fig](upload://a)` | SLOT |').status_code == 200
+    ver_tbl = client.get('/api/families/A').json['version']
+    tbl_res = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': json.dumps({'family_note': {
+            'family': 'A', 'version': ver_tbl, 'operation': 'replace',
+            'old_text': 'SLOT', 'new_text': '![fig](upload://a)',
+        }}),
+        'a': (BytesIO(png), 'tbl.png'),
+    })
+    assert tbl_res.status_code == 202
 
     # Round 8 F4: multipart image list is ordered by first appearance in new_text regardless of upload part order.
     assert write(client, 'A', 'base').status_code == 200
@@ -748,7 +832,7 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     })
     assert ord_res.status_code == 202
     assert [img['key'] for img in ord_res.json['images']] == ['first_fig', 'second_fig']
-    assert _proposal_image_count() == 2
+    assert _proposal_image_count() == 3
 
 
 def test_markdown_image_parser_matches_browser_bundle():

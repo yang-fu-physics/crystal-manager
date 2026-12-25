@@ -603,66 +603,73 @@ def _parse_strict_proposal_multipart():
     field_chunks = None
     field_size = 0
     file_stream = None
+    saw_epilogue = False
     try:
         while True:
             chunk = stream.read(65536)
-            try:
-                decoder.receive_data(chunk)
-            except ValueError as exc:
-                raise BadRequest('无效的 multipart 请求') from exc
-            while True:
+            if not saw_epilogue:
                 try:
-                    event = decoder.next_event()
+                    decoder.receive_data(chunk if chunk else None)
                 except ValueError as exc:
                     raise BadRequest('无效的 multipart 请求') from exc
-                if isinstance(event, (NeedData, Epilogue)):
-                    break
-                if isinstance(event, Field):
-                    if event.name != 'payload' or payload_text is not None:
-                        raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
-                    _, part_opts = parse_options_header(event.headers.get('Content-Type'))
-                    charset = part_opts.get('charset')
-                    if charset is not None and charset.strip().lower() not in ('utf-8', 'utf8'):
-                        raise BadRequest('payload 必须使用 UTF-8 编码')
-                    current_part = event
-                    field_chunks = []
-                    field_size = 0
-                    file_stream = None
-                elif isinstance(event, File):
-                    if len(files) >= 8:
-                        raise BadRequest('请一次附带 1 至 8 张新图片')
-                    current_part = event
-                    field_chunks = None
-                    part_type = event.headers.get('Content-Type', 'application/octet-stream')
-                    file_stream = default_stream_factory(content_length, part_type, event.filename)
-                elif isinstance(event, Data):
-                    if isinstance(current_part, Field):
-                        field_size += len(event.data)
-                        if field_size > 500_000:
-                            raise BadRequest('payload 文本过长')
-                        field_chunks.append(event.data)
-                        if not event.more_data:
-                            try:
-                                payload_text = b''.join(field_chunks).decode('utf-8')
-                            except UnicodeDecodeError as exc:
-                                raise BadRequest('payload 必须是有效的 UTF-8 JSON 对象') from exc
-                            current_part = None
-                            field_chunks = None
-                    elif isinstance(current_part, File):
-                        file_stream.write(event.data)
-                        if not event.more_data:
-                            file_stream.seek(0)
-                            files.append((
-                                current_part.name,
-                                FileStorage(file_stream, current_part.filename, current_part.name,
-                                            headers=current_part.headers),
-                            ))
-                            current_part = None
-                            file_stream = None
+                while True:
+                    try:
+                        event = decoder.next_event()
+                    except ValueError as exc:
+                        raise BadRequest('无效的 multipart 请求') from exc
+                    if isinstance(event, NeedData):
+                        break
+                    if isinstance(event, Epilogue):
+                        saw_epilogue = True
+                        break
+                    if isinstance(event, Field):
+                        if event.name != 'payload' or payload_text is not None:
+                            raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
+                        _, part_opts = parse_options_header(event.headers.get('Content-Type'))
+                        charset = part_opts.get('charset')
+                        if charset is not None and charset.strip().lower() not in ('utf-8', 'utf8'):
+                            raise BadRequest('payload 必须使用 UTF-8 编码')
+                        current_part = event
+                        field_chunks = []
+                        field_size = 0
+                        file_stream = None
+                    elif isinstance(event, File):
+                        if not isinstance(event.name, str) or not event.name:
+                            raise BadRequest('上传的图片字段名无效，仅允许字母、数字、点、下划线和连字符')
+                        if len(files) >= 8:
+                            raise BadRequest('请一次附带 1 至 8 张新图片')
+                        current_part = event
+                        field_chunks = None
+                        part_type = event.headers.get('Content-Type', 'application/octet-stream')
+                        file_stream = default_stream_factory(content_length, part_type, event.filename)
+                    elif isinstance(event, Data):
+                        if isinstance(current_part, Field):
+                            field_size += len(event.data)
+                            if field_size > 500_000:
+                                raise BadRequest('payload 文本过长')
+                            field_chunks.append(event.data)
+                            if not event.more_data:
+                                try:
+                                    payload_text = b''.join(field_chunks).decode('utf-8')
+                                except UnicodeDecodeError as exc:
+                                    raise BadRequest('payload 必须是有效的 UTF-8 JSON 对象') from exc
+                                current_part = None
+                                field_chunks = None
+                        elif isinstance(current_part, File):
+                            file_stream.write(event.data)
+                            if not event.more_data:
+                                file_stream.seek(0)
+                                files.append((
+                                    current_part.name,
+                                    FileStorage(file_stream, current_part.filename, current_part.name,
+                                                headers=current_part.headers),
+                                ))
+                                current_part = None
+                                file_stream = None
             if not chunk:
                 break
-        if payload_text is None:
-            raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
+        if not saw_epilogue or current_part is not None or payload_text is None:
+            raise BadRequest('multipart 请求不完整或缺少 payload 字段')
         return payload_text, files
     except Exception:
         if file_stream is not None:

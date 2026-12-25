@@ -318,50 +318,58 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
     if operation == 'replace':
         if not isinstance(old, str) or not old or before.find(old) < 0 or before.find(old) != before.rfind(old):
             raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
-        pos = before.find(old)
-        prefix = before[:pos]
-        suffix = before[pos + len(old):]
-        after = prefix + new + suffix
+        old_start = before.find(old)
+        old_end = old_start + len(old)
+        insert_start = old_start
+        delta = len(new) - len(old)
+        after = before[:old_start] + new + before[old_end:]
     elif operation in ('append', 'create', 'rewrite') and not old:
         if operation == 'create' and before:
             raise Conflict('该体系已有正文，请使用局部替换或追加')
         if not new.strip():
             raise BadRequest('新增正文不能为空')
-        prefix = (before + '\n\n') if operation == 'append' and before else ''
-        suffix = ''
-        after = prefix + new
+        if operation == 'append' and before:
+            old_start = len(before)
+            old_end = len(before)
+            insert_start = len(before) + 2
+            delta = len(new) + 2
+            after = before + '\n\n' + new
+        else:
+            old_start = 0
+            old_end = len(before)
+            insert_start = 0
+            delta = len(new) - len(before)
+            after = new
     else:
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
     staged_ids = [image['id'] for image in staged_images]
-    after_counts = family_notes.active_image_counts(after)
-    active_after = set(after_counts)
+    after_occurrences = family_notes.active_image_occurrences(after)
+    active_after = {img_id for _, img_id in after_occurrences}
     if staged_images:
-        for image in staged_images:
-            if after_counts.get(image['id'], 0) != image.get('count', 1):
-                raise BadRequest('上传的图片在最终正文中引用无效或与已有引用标签冲突，请检查插图语法并避免复用已有引用名')
-        if prefix or suffix:
-            probe = prefix + new.replace('![', 'x[') + suffix
-            probe_counts = family_notes.active_image_counts(probe)
-            for image in staged_images:
-                if probe_counts.get(image['id'], 0) != 0:
-                    raise BadRequest('上传的图片引用标签与原正文中的图片引用冲突，请更换唯一的引用标签名')
-    after_upload_counts = Counter(family_notes.active_upload_keys(after))
-    if after_upload_counts:
-        before_upload_counts = Counter(family_notes.active_upload_keys(before)) if before else Counter()
-        unbound = sorted(key for key, count in after_upload_counts.items() if count > before_upload_counts[key])
+        staged_id_set = set(staged_ids)
+        actual_staged = sorted((pos, img_id) for pos, img_id in after_occurrences if img_id in staged_id_set)
+        expected_staged = sorted(
+            (insert_start + pos, image['id'])
+            for image in staged_images
+            for pos in image.get('positions', ())
+        )
+        if actual_staged != expected_staged:
+            raise BadRequest('上传的图片在最终正文中引用位置发生变化或与已有引用标签冲突，请检查插图语法并避免复用已有引用名')
+    after_uploads = family_notes.active_upload_occurrences(after)
+    if after_uploads:
+        preserved_uploads = set()
+        if before and operation in ('append', 'replace'):
+            for pos, key in family_notes.active_upload_occurrences(before):
+                if pos < old_start:
+                    preserved_uploads.add((pos, key))
+                elif pos >= old_end:
+                    preserved_uploads.add((pos + delta, key))
+        unbound = sorted({key for pos, key in after_uploads if (pos, key) not in preserved_uploads})
         if unbound:
             raise BadRequest(
                 '检测到未附带图片文件的插图占位符 '
                 + ', '.join('upload://' + key for key in unbound)
-                + '，请使用 multipart/form-data 上传对应图片'
-            )
-    if not staged_ids:
-        new_uploads = sorted(set(family_notes.active_upload_keys(new)))
-        if new_uploads:
-            raise BadRequest(
-                '检测到未附带图片文件的插图占位符 '
-                + ', '.join('upload://' + key for key in new_uploads)
                 + '，请使用 multipart/form-data 上传对应图片'
             )
     if active_after or family_notes.IMAGE_REF.search(after):

@@ -21,6 +21,7 @@ from markdown_it.rules_block.table import (
     getLine as _table_get_line,
     headerLineRe as _TABLE_HEADER_LINE_RE,
 )
+from markdown_it.rules_inline.image import image as _upstream_image
 
 from flask import Blueprint, Response, g, jsonify, request
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
@@ -553,11 +554,37 @@ def _js_parse_link_destination(string, pos, maximum):
     return result
 
 
+_NEWLINE_RE = re.compile(r'\r\n?|\n')
+
+
+def _tracking_image_rule(state, silent):
+    """Wrap markdown-it-py image rule to record each emitted image token's span inside inline.content."""
+    old_pos = state.pos
+    before_len = len(state.tokens)
+    ok = _upstream_image(state, silent)
+    if ok and not silent and len(state.tokens) > before_len:
+        tok = state.tokens[-1]
+        if tok.type == 'image':
+            tok.meta['inline_span'] = (old_pos, state.pos)
+    return ok
+
+
+def _line_bounds(text):
+    bounds = []
+    pos = 0
+    for match in _NEWLINE_RE.finditer(text):
+        bounds.append((pos, match.start()))
+        pos = match.end()
+    bounds.append((pos, len(text)))
+    return bounds
+
+
 def _build_journal_markdown(allow_upload=False):
     """Build a MarkdownIt parser aligned 1:1 with static/js/markdown.js and static/js/journal.js."""
     md = MarkdownIt('js-default', {'html': False, 'breaks': True}).use(_browser_dollarmath_plugin)
     md.block.ruler.at('table', _js_table_rule, {'alt': ['paragraph', 'reference']})
     md.block.ruler.at('reference', _js_reference_rule)
+    md.inline.ruler.at('image', _tracking_image_rule)
     md.helpers.parseLinkLabel = _cached_parse_link_label
     md.helpers.parseLinkDestination = _js_parse_link_destination
     md.normalizeLink = _js_normalize_link
@@ -579,6 +606,77 @@ _JOURNAL_MD = _build_journal_markdown(allow_upload=False)
 _UPLOAD_MD = _build_journal_markdown(allow_upload=True)
 
 
+def _image_occurrences(md, content):
+    """Collect active top-level image token (doc_offset, src) pairs (ignoring nested images in alt text)."""
+    if not content:
+        return []
+    bounds = None
+    line_cursors = {}
+    results = []
+    for token in md.parse(content):
+        if token.type != 'inline':
+            continue
+        token_map = token.map
+        inline_text = token.content or ''
+        images = [child for child in (token.children or ()) if child.type == 'image' and child.attrGet('src')]
+        if not images:
+            if token_map and token_map[1] - token_map[0] == 1 and inline_text:
+                if bounds is None:
+                    bounds = _line_bounds(content)
+                doc_line = token_map[0]
+                if 0 <= doc_line < len(bounds):
+                    line_start, line_end = bounds[doc_line]
+                    cursor = line_cursors.get(doc_line, line_start)
+                    found = content.find(inline_text, cursor, line_end)
+                    if found < 0 and '|' in inline_text:
+                        escaped_cell = inline_text.replace('|', r'\|')
+                        found = content.find(escaped_cell, cursor, line_end)
+                        if found >= 0:
+                            line_cursors[doc_line] = found + len(escaped_cell)
+                            continue
+                    if found >= 0:
+                        line_cursors[doc_line] = found + len(inline_text)
+            continue
+
+        if bounds is None:
+            bounds = _line_bounds(content)
+        last_adv = None
+        for child in images:
+            src = child.attrGet('src')
+            i_start, i_end = child.meta.get('inline_span', (0, 0))
+            if token_map:
+                rel_line = inline_text.count('\n', 0, i_start)
+                doc_line = token_map[0] + rel_line
+            else:
+                doc_line = 0
+            sub_start = inline_text.rfind('\n', 0, i_start) + 1
+            sub_end = inline_text.find('\n', sub_start)
+            sub_line = inline_text[sub_start:] if sub_end < 0 else inline_text[sub_start:sub_end]
+            offset_in_sub = i_start - sub_start
+            if 0 <= doc_line < len(bounds):
+                line_start, line_end = bounds[doc_line]
+                cursor = line_cursors.get(doc_line, line_start)
+                found = content.find(sub_line, cursor, line_end) if sub_line else -1
+                if found >= 0:
+                    doc_offset = found + offset_in_sub
+                    if token_map and token_map[1] - token_map[0] == 1:
+                        last_adv = (doc_line, found + len(sub_line))
+                else:
+                    raw_img = inline_text[i_start:i_end].split('\n', 1)[0]
+                    alt_found = content.find(raw_img, cursor, line_end) if raw_img else -1
+                    if alt_found < 0 and '|' in raw_img:
+                        alt_found = content.find(raw_img.replace('|', r'\|'), cursor, line_end)
+                    doc_offset = alt_found if alt_found >= 0 else cursor
+                    if alt_found >= 0 and token_map and token_map[1] - token_map[0] == 1:
+                        last_adv = (doc_line, alt_found + len(raw_img))
+            else:
+                doc_offset = i_start
+            results.append((doc_offset, src))
+        if last_adv is not None:
+            line_cursors[last_adv[0]] = max(line_cursors.get(last_adv[0], 0), last_adv[1])
+    return results
+
+
 def _image_srcs(md, content):
     """Collect active top-level image token src values (ignoring nested images inside alt text)."""
     if not content:
@@ -595,6 +693,16 @@ def _image_srcs(md, content):
     return srcs
 
 
+def active_image_occurrences(content):
+    """Return list of (doc_offset, 32-hex ID) for active site-local Markdown images in content."""
+    out = []
+    for pos, src in _image_occurrences(_JOURNAL_MD, content):
+        match = EXACT_IMAGE_PATH.fullmatch(src)
+        if match:
+            out.append((pos, match.group(1)))
+    return out
+
+
 def active_image_counts(content):
     """Return Counter of 32-hex IDs referenced as active site-local Markdown images in content."""
     counts = Counter()
@@ -608,6 +716,15 @@ def active_image_counts(content):
 def active_image_refs(content):
     """Return 32-hex IDs referenced as active site-local Markdown images in content."""
     return set(active_image_counts(content))
+
+
+def active_upload_occurrences(content):
+    """Return list of (doc_offset, key) for active upload:// Markdown images in content."""
+    return [
+        (pos, src[len('upload://'):])
+        for pos, src in _image_occurrences(_UPLOAD_MD, content)
+        if src.startswith('upload://')
+    ]
 
 
 def active_upload_keys(content):
@@ -757,7 +874,7 @@ def stage_proposal_images(files, new_text, family):
     refs = {ref for _, _, ref in spans}
     file_by_key = {}
     for key, file in files:
-        if not UPLOAD_IMAGE_KEY.fullmatch(key) or key == 'payload':
+        if not isinstance(key, str) or not UPLOAD_IMAGE_KEY.fullmatch(key) or key == 'payload':
             raise BadRequest('上传的图片字段名无效，仅允许字母、数字、点、下划线和连字符')
         if key in file_by_key:
             raise BadRequest(f'上传的图片字段名重复：{key}')
@@ -773,7 +890,6 @@ def stage_proposal_images(files, new_text, family):
     ordered = [(key, file_by_key[key]) for key in dict.fromkeys(ref for _, _, ref in spans)]
     staged = []
     mapping = {}
-    upload_counts = Counter(src[len('upload://'):] for src in orig_srcs if src.startswith('upload://'))
     for key, file in ordered:
         mime, data = decode_image(file)
         image_id = uuid.uuid4().hex
@@ -786,7 +902,6 @@ def stage_proposal_images(files, new_text, family):
             'mime': mime,
             'data': data,
             'size': len(data),
-            'count': upload_counts[key],
         })
     pieces = []
     cursor = 0
@@ -802,8 +917,16 @@ def stage_proposal_images(files, new_text, family):
         if src.startswith('upload://') else src
         for src in orig_srcs
     ]
-    if _image_srcs(_JOURNAL_MD, rewritten) != expected_srcs:
+    rewritten_occurrences = _image_occurrences(_JOURNAL_MD, rewritten)
+    if [src for _, src in rewritten_occurrences] != expected_srcs:
         raise BadRequest('图片占位符替换后 Markdown 结构发生变化，请检查插图语法')
+    positions_by_id = {}
+    for pos, src in rewritten_occurrences:
+        match = EXACT_IMAGE_PATH.fullmatch(src)
+        if match:
+            positions_by_id.setdefault(match.group(1), []).append(pos)
+    for item in staged:
+        item['positions'] = positions_by_id.get(item['id'], [])
     return rewritten, staged
 
 
