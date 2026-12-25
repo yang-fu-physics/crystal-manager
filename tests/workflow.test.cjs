@@ -1445,3 +1445,55 @@ test('first-time normal chat with fast client clock calibrates via X-Server-Epoc
     assert.equal(scheduled.length, 1);
     assert.ok(scheduled[0].delay >= 1_790_000 && scheduled[0].delay <= 1_800_000, String(scheduled[0].delay));
 });
+
+test('multi-image review card orders thumbnails by diff appearance and displays matching image IDs', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const all = s => [...w.document.querySelectorAll(s)];
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    const idA = 'a'.repeat(32), idB = 'b'.repeat(32);
+    const reviewConv = {
+        id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-25T10:00:00',
+        external_review: true, pending_count: 1, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'FeSe', created_at: '2026-12-25T10:00:00', images: []},
+            {
+                id: 'm-multi', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal_expires: Date.now() / 1000 + 1800,
+                proposal: {
+                    kind: 'family_note', family: 'FeSe', operation: 'append', token: 'tok-multi',
+                    diff: [
+                        '+![First](/api/family-note/images/' + idA + ')',
+                        '+![Second](/api/family-note/images/' + idB + ')',
+                    ],
+                    // Reversed order from multipart parts: B first, A second.
+                    images: [
+                        {id: idB, key: 'b', filename: 'second.png', mime: 'image/png', size: 2048},
+                        {id: idA, key: 'a', filename: 'first.png', mime: 'image/png', size: 1024},
+                    ],
+                },
+            },
+        ],
+    };
+    w.fetch = async url => {
+        const headers = new w.Headers({'X-Server-Epoch': String(Date.now() / 1000)});
+        if (url === '/api/chat/conversations') {
+            return {ok: true, headers, json: async () => [
+                {id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-25T10:00:00', external_review: true, pending_count: 1},
+            ]};
+        }
+        return {ok: true, headers, json: async () => reviewConv};
+    };
+    w.localStorage.setItem('crystal-chat-conversation', reviewId);
+    w.eval("let currentLang = 'zh', isNewSample = false, currentSampleId = null, journal = {};\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await tick();
+
+    const thumbs = all('[data-message-id="m-multi"] a.ai-proposal-image');
+    assert.equal(thumbs.length, 2);
+    assert.equal(thumbs[0].querySelector('span').textContent, 'first.png');
+    assert.equal(thumbs[0].querySelector('.ai-proposal-image-id').textContent, idA);
+    assert.equal(thumbs[1].querySelector('span').textContent, 'second.png');
+    assert.equal(thumbs[1].querySelector('.ai-proposal-image-id').textContent, idB);
+});

@@ -318,13 +318,18 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
     if operation == 'replace':
         if not isinstance(old, str) or not old or before.find(old) < 0 or before.find(old) != before.rfind(old):
             raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
-        after = before.replace(old, new, 1)
+        pos = before.find(old)
+        prefix = before[:pos]
+        suffix = before[pos + len(old):]
+        after = prefix + new + suffix
     elif operation in ('append', 'create', 'rewrite') and not old:
         if operation == 'create' and before:
             raise Conflict('该体系已有正文，请使用局部替换或追加')
         if not new.strip():
             raise BadRequest('新增正文不能为空')
-        after = before + '\n\n' + new if operation == 'append' and before else new
+        prefix = (before + '\n\n') if operation == 'append' and before else ''
+        suffix = ''
+        after = prefix + new
     else:
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
@@ -335,10 +340,16 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
         for image in staged_images:
             if after_counts.get(image['id'], 0) != image.get('count', 1):
                 raise BadRequest('上传的图片在最终正文中引用无效或与已有引用标签冲突，请检查插图语法并避免复用已有引用名')
-    after_uploads = set(family_notes.active_upload_keys(after))
-    if after_uploads:
-        before_uploads = set(family_notes.active_upload_keys(before)) if before else set()
-        unbound = sorted(after_uploads - before_uploads)
+        if prefix or suffix:
+            probe = prefix + new.replace('![', 'x[') + suffix
+            probe_counts = family_notes.active_image_counts(probe)
+            for image in staged_images:
+                if probe_counts.get(image['id'], 0) != 0:
+                    raise BadRequest('上传的图片引用标签与原正文中的图片引用冲突，请更换唯一的引用标签名')
+    after_upload_counts = Counter(family_notes.active_upload_keys(after))
+    if after_upload_counts:
+        before_upload_counts = Counter(family_notes.active_upload_keys(before)) if before else Counter()
+        unbound = sorted(key for key, count in after_upload_counts.items() if count > before_upload_counts[key])
         if unbound:
             raise BadRequest(
                 '检测到未附带图片文件的插图占位符 '

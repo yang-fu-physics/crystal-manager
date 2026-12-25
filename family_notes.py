@@ -755,23 +755,22 @@ def stage_proposal_images(files, new_text, family):
         raise BadRequest('请一次附带 1 至 8 张新图片')
     orig_srcs, spans = _upload_image_spans_with_srcs(new_text)
     refs = {ref for _, _, ref in spans}
-    seen = set()
-    ordered = []
+    file_by_key = {}
     for key, file in files:
         if not UPLOAD_IMAGE_KEY.fullmatch(key) or key == 'payload':
             raise BadRequest('上传的图片字段名无效，仅允许字母、数字、点、下划线和连字符')
-        if key in seen:
+        if key in file_by_key:
             raise BadRequest(f'上传的图片字段名重复：{key}')
         if key not in refs:
             raise BadRequest(f'上传的图片 {key} 未在正文中以 Markdown 插图语法引用')
-        seen.add(key)
-        ordered.append((key, file))
-    missing = sorted(refs - seen)
+        file_by_key[key] = file
+    missing = sorted(refs - file_by_key.keys())
     if missing:
         raise BadRequest(
             '正文中的插图占位符缺少对应的上传文件：'
             + ', '.join('upload://' + key for key in missing)
         )
+    ordered = [(key, file_by_key[key]) for key in dict.fromkeys(ref for _, _, ref in spans)]
     staged = []
     mapping = {}
     upload_counts = Counter(src[len('upload://'):] for src in orig_srcs if src.startswith('upload://'))

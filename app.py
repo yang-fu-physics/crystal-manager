@@ -576,68 +576,165 @@ def _ensure_valid_utf8(value):
             stack.extend(item)
 
 
+def _parse_strict_proposal_multipart():
+    """Parse multipart proposal strictly validating UTF-8 bytes of the payload text field."""
+    from werkzeug.datastructures import FileStorage
+    from werkzeug.formparser import default_stream_factory
+    from werkzeug.http import parse_options_header
+    from werkzeug.sansio.multipart import Data, Epilogue, Field, File, MultipartDecoder, NeedData
+    from werkzeug.wsgi import get_content_length, get_input_stream
+
+    _, options = parse_options_header(request.environ.get('CONTENT_TYPE'))
+    raw_boundary = options.get('boundary', '')
+    try:
+        boundary = raw_boundary.encode('ascii')
+    except UnicodeEncodeError as exc:
+        raise BadRequest('multipart 请求边界无效') from exc
+    if not boundary:
+        raise BadRequest('multipart 请求缺少边界参数')
+
+    stream = get_input_stream(request.environ, max_content_length=app.config.get('MAX_CONTENT_LENGTH'))
+    content_length = get_content_length(request.environ)
+    decoder = MultipartDecoder(boundary, max_form_memory_size=500_001, max_parts=request.max_form_parts)
+
+    payload_text = None
+    files = []
+    current_part = None
+    field_chunks = None
+    field_size = 0
+    file_stream = None
+    try:
+        while True:
+            chunk = stream.read(65536)
+            try:
+                decoder.receive_data(chunk)
+            except ValueError as exc:
+                raise BadRequest('无效的 multipart 请求') from exc
+            while True:
+                try:
+                    event = decoder.next_event()
+                except ValueError as exc:
+                    raise BadRequest('无效的 multipart 请求') from exc
+                if isinstance(event, (NeedData, Epilogue)):
+                    break
+                if isinstance(event, Field):
+                    if event.name != 'payload' or payload_text is not None:
+                        raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
+                    _, part_opts = parse_options_header(event.headers.get('Content-Type'))
+                    charset = part_opts.get('charset')
+                    if charset is not None and charset.strip().lower() not in ('utf-8', 'utf8'):
+                        raise BadRequest('payload 必须使用 UTF-8 编码')
+                    current_part = event
+                    field_chunks = []
+                    field_size = 0
+                    file_stream = None
+                elif isinstance(event, File):
+                    if len(files) >= 8:
+                        raise BadRequest('请一次附带 1 至 8 张新图片')
+                    current_part = event
+                    field_chunks = None
+                    part_type = event.headers.get('Content-Type', 'application/octet-stream')
+                    file_stream = default_stream_factory(content_length, part_type, event.filename)
+                elif isinstance(event, Data):
+                    if isinstance(current_part, Field):
+                        field_size += len(event.data)
+                        if field_size > 500_000:
+                            raise BadRequest('payload 文本过长')
+                        field_chunks.append(event.data)
+                        if not event.more_data:
+                            try:
+                                payload_text = b''.join(field_chunks).decode('utf-8')
+                            except UnicodeDecodeError as exc:
+                                raise BadRequest('payload 必须是有效的 UTF-8 JSON 对象') from exc
+                            current_part = None
+                            field_chunks = None
+                    elif isinstance(current_part, File):
+                        file_stream.write(event.data)
+                        if not event.more_data:
+                            file_stream.seek(0)
+                            files.append((
+                                current_part.name,
+                                FileStorage(file_stream, current_part.filename, current_part.name,
+                                            headers=current_part.headers),
+                            ))
+                            current_part = None
+                            file_stream = None
+            if not chunk:
+                break
+        if payload_text is None:
+            raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
+        return payload_text, files
+    except Exception:
+        if file_stream is not None:
+            file_stream.close()
+        for _, storage in files:
+            storage.close()
+        raise
+
+
 @app.post('/api/proposals')
 def external_proposals():
     """Queue external changes for a signed-in operator. Never return action tokens."""
     multipart = request.mimetype == 'multipart/form-data'
-    if multipart:
-        if set(request.form) != {'payload'} or len(request.form.getlist('payload')) != 1:
-            raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
-        raw_payload = request.form.get('payload', '')
-        if len(raw_payload) > 500_000:
-            raise BadRequest('payload 文本过长')
-        try:
-            data = json.loads(raw_payload)
-        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-            raise BadRequest('payload 必须是有效的 JSON 对象') from exc
-    else:
-        try:
-            data = request.get_json()
-        except RecursionError as exc:
-            raise BadRequest('请求 JSON 嵌套层级过深') from exc
-    _ensure_valid_utf8(data)
-    if not isinstance(data, dict):
-        raise BadRequest('请提供样品或研究记录方案')
-    conversation_id = chat_history.REVIEW_ID
-    staged = []
-    if set(data) == {'operations'}:
+    multipart_files = []
+    try:
         if multipart:
-            raise BadRequest('仅研究记录方案支持附带独立插图')
-        proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
-        names = [card['sample_id'] for card in proposals]
-    elif set(data) == {'family_note'} and isinstance(data['family_note'], dict):
-        if 'families' not in app.blueprints:
-            raise BadRequest('当前版本尚未启用体系研究记录')
-        import family_notes
+            raw_payload, multipart_files = _parse_strict_proposal_multipart()
+            try:
+                data = json.loads(raw_payload)
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+                raise BadRequest('payload 必须是有效的 JSON 对象') from exc
+        else:
+            try:
+                data = request.get_json()
+            except RecursionError as exc:
+                raise BadRequest('请求 JSON 嵌套层级过深') from exc
+        _ensure_valid_utf8(data)
+        if not isinstance(data, dict):
+            raise BadRequest('请提供样品或研究记录方案')
+        conversation_id = chat_history.REVIEW_ID
+        staged = []
+        if set(data) == {'operations'}:
+            if multipart:
+                raise BadRequest('仅研究记录方案支持附带独立插图')
+            proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
+            names = [card['sample_id'] for card in proposals]
+        elif set(data) == {'family_note'} and isinstance(data['family_note'], dict):
+            if 'families' not in app.blueprints:
+                raise BadRequest('当前版本尚未启用体系研究记录')
+            import family_notes
 
-        args = dict(data['family_note'])
-        family = models.family_name(args.get('family'))
-        with closing(models.get_db()) as conn:
-            current = family_notes.get(conn, family)
-        if args.pop('version', None) != current['version']:
-            raise Conflict('请先读取该体系最新研究记录并提供 version')
-        if multipart:
-            # Check structural args before spending CPU decoding images.
-            if args.keys() - {'operation', 'family', 'old_text', 'new_text'}:
-                raise BadRequest('研究记录方案参数无效')
-            op = args.get('operation')
-            old_text = args.get('old_text')
-            if op == 'replace':
-                if (not isinstance(old_text, str) or not old_text
-                        or current['content'].find(old_text) < 0
-                        or current['content'].find(old_text) != current['content'].rfind(old_text)):
-                    raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
-            elif op in ('append', 'create', 'rewrite') and not old_text:
-                if op == 'create' and current['content']:
-                    raise Conflict('该体系已有正文，请使用局部替换或追加')
-            else:
-                raise BadRequest('无效的研究记录操作')
-            args['new_text'], staged = family_notes.stage_proposal_images(
-                list(request.files.items(multi=True)), args.get('new_text'), family)
-        proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id, staged_images=staged)]
-        names = [family]
-    else:
-        raise BadRequest('请提交 operations 数组或单份 family_note')
+            args = dict(data['family_note'])
+            family = models.family_name(args.get('family'))
+            with closing(models.get_db()) as conn:
+                current = family_notes.get(conn, family)
+            if args.pop('version', None) != current['version']:
+                raise Conflict('请先读取该体系最新研究记录并提供 version')
+            if multipart:
+                # Check structural args before spending CPU decoding images.
+                if args.keys() - {'operation', 'family', 'old_text', 'new_text'}:
+                    raise BadRequest('研究记录方案参数无效')
+                op = args.get('operation')
+                old_text = args.get('old_text')
+                if op == 'replace':
+                    if (not isinstance(old_text, str) or not old_text
+                            or current['content'].find(old_text) < 0
+                            or current['content'].find(old_text) != current['content'].rfind(old_text)):
+                        raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
+                elif op in ('append', 'create', 'rewrite') and not old_text:
+                    if op == 'create' and current['content']:
+                        raise Conflict('该体系已有正文，请使用局部替换或追加')
+                else:
+                    raise BadRequest('无效的研究记录操作')
+                args['new_text'], staged = family_notes.stage_proposal_images(
+                    multipart_files, args.get('new_text'), family)
+            proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id, staged_images=staged)]
+            names = [family]
+        else:
+            raise BadRequest('请提交 operations 数组或单份 family_note')
+    finally:
+        for _, storage in multipart_files:
+            storage.close()
     batch_id = chat_history.append_review(', '.join(names), proposals, proposal_images=staged)
     payload = dict(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
                    batch_id=batch_id, review_url=url_for('index', _anchor=f'review={conversation_id}&batch={batch_id}'))

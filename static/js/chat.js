@@ -466,6 +466,14 @@ function formatChatBytes(bytes) {
 function chatProposalImages(message) {
     const images = message.proposal?.images;
     if (!images?.length) return null;
+    const diffText = Array.isArray(message.proposal?.diff) ? message.proposal.diff.join('\n') : '';
+    const orderedImages = images
+        .map((image, idx) => {
+            const pos = diffText ? diffText.indexOf('/api/family-note/images/' + image.id) : -1;
+            return {image, pos: pos < 0 ? Number.MAX_SAFE_INTEGER : pos, idx};
+        })
+        .sort((a, b) => a.pos - b.pos || a.idx - b.idx)
+        .map(item => item.image);
     const prefix = message.state === 'pending' && message.can_confirm
         ? '/api/chat/proposal-images/'
         : (message.state === 'saved' || message.state === 'undone' ? '/api/family-note/images/' : '');
@@ -473,10 +481,11 @@ function chatProposalImages(message) {
         ? 'proposalImages'
         : (prefix ? 'savedImages' : 'discardedImages');
     const section = chatElement('div', 'ai-proposal-images');
-    section.append(chatElement('div', 'ai-chat-diff-label', `${chatText(headingKey)} (${images.length})`));
+    section.append(chatElement('div', 'ai-chat-diff-label', `${chatText(headingKey)} (${orderedImages.length})`));
     const gallery = chatElement('div', 'ai-chat-message-images');
-    images.forEach(image => {
+    orderedImages.forEach(image => {
         const meta = [image.key, formatChatBytes(image.size)].filter(Boolean).join(' · ');
+        const idTag = image.id ? chatElement('code', 'ai-proposal-image-id', image.id) : null;
         if (prefix) {
             const url = prefix + encodeURIComponent(image.id);
             const link = chatElement('a', 'ai-chat-image ai-proposal-image');
@@ -488,10 +497,12 @@ function chatProposalImages(message) {
             thumbnail.alt = image.filename;
             thumbnail.loading = 'lazy';
             link.append(thumbnail, chatElement('span', '', image.filename), chatElement('small', '', meta));
+            if (idTag) link.append(idTag);
             gallery.append(link);
         } else {
             const item = chatElement('div', 'ai-chat-image ai-proposal-image ai-proposal-image-discarded');
             item.append(chatElement('span', '', image.filename), chatElement('small', '', meta));
+            if (idTag) item.append(idTag);
             gallery.append(item);
         }
     });
