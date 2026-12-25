@@ -133,10 +133,11 @@ def check_login():
         if can_submit and request.method == 'POST' and request.endpoint == 'external_proposals':
             return
         if request.method not in ('GET', 'HEAD') or request.endpoint not in (
-                'list_samples', 'get_sample', 'download_sample_attachment', 'families.index', 'families.detail'):
+                'list_samples', 'get_sample', 'download_sample_attachment',
+                'families.index', 'families.detail', 'families.image'):
             if can_submit:
-                return jsonify(error='读写令牌仅允许只读查询、下载样品附件及通过 POST /api/proposals 提交待确认方案'), 403
-            return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录'), 403
+                return jsonify(error='读写令牌仅允许只读查询、下载样品附件与研究记录插图，及通过 POST /api/proposals 提交待确认方案'), 403
+            return jsonify(error='只读令牌仅允许检索和读取样品、下载样品附件、读取体系及当前研究记录与插图'), 403
         g.read_only_token = True
         return
     if request.endpoint == 'external_proposals':
@@ -557,34 +558,203 @@ def _sync_todo(result, before):
             result['id'], end, models, result['target_product'])
 
 
+def _ensure_valid_utf8(value):
+    """Reject unpaired Unicode surrogates anywhere in a decoded JSON payload."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            try:
+                item.encode('utf-8')
+            except UnicodeEncodeError as exc:
+                raise BadRequest('请求包含无效的 Unicode 字符') from exc
+        elif isinstance(item, dict):
+            for k, v in item.items():
+                stack.append(k)
+                stack.append(v)
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _parse_strict_proposal_multipart():
+    """Parse multipart proposal strictly validating UTF-8 bytes of the payload text field."""
+    from werkzeug.datastructures import FileStorage
+    from werkzeug.formparser import default_stream_factory
+    from werkzeug.http import parse_options_header
+    from werkzeug.sansio.multipart import Data, Epilogue, Field, File, MultipartDecoder, NeedData
+    from werkzeug.wsgi import get_content_length, get_input_stream
+
+    _, options = parse_options_header(request.environ.get('CONTENT_TYPE'))
+    raw_boundary = options.get('boundary', '')
+    try:
+        boundary = raw_boundary.encode('ascii')
+    except UnicodeEncodeError as exc:
+        raise BadRequest('multipart 请求边界无效') from exc
+    if not boundary:
+        raise BadRequest('multipart 请求缺少边界参数')
+
+    stream = get_input_stream(request.environ, max_content_length=app.config.get('MAX_CONTENT_LENGTH'))
+    content_length = get_content_length(request.environ)
+    decoder = MultipartDecoder(boundary, max_form_memory_size=500_001, max_parts=request.max_form_parts)
+
+    payload_text = None
+    files = []
+    current_part = None
+    field_chunks = None
+    field_size = 0
+    file_stream = None
+    saw_epilogue = False
+    try:
+        while True:
+            chunk = stream.read(65536)
+            if not saw_epilogue:
+                try:
+                    decoder.receive_data(chunk if chunk else None)
+                except ValueError as exc:
+                    raise BadRequest('无效的 multipart 请求') from exc
+                while True:
+                    try:
+                        event = decoder.next_event()
+                    except ValueError as exc:
+                        raise BadRequest('无效的 multipart 请求') from exc
+                    if isinstance(event, NeedData):
+                        break
+                    if isinstance(event, Epilogue):
+                        saw_epilogue = True
+                        break
+                    if isinstance(event, Field):
+                        if event.name != 'payload' or payload_text is not None:
+                            raise BadRequest('multipart 提案请求必须且仅包含 payload 字段和 1 至 8 张新图片')
+                        _, part_opts = parse_options_header(event.headers.get('Content-Type'))
+                        charset = part_opts.get('charset')
+                        if charset is not None and charset.strip().lower() not in ('utf-8', 'utf8'):
+                            raise BadRequest('payload 必须使用 UTF-8 编码')
+                        current_part = event
+                        field_chunks = []
+                        field_size = 0
+                        file_stream = None
+                    elif isinstance(event, File):
+                        if not isinstance(event.name, str) or not event.name:
+                            raise BadRequest('上传的图片字段名无效，仅允许字母、数字、点、下划线和连字符')
+                        if len(files) >= 8:
+                            raise BadRequest('请一次附带 1 至 8 张新图片')
+                        current_part = event
+                        field_chunks = None
+                        part_type = event.headers.get('Content-Type', 'application/octet-stream')
+                        file_stream = default_stream_factory(content_length, part_type, event.filename)
+                    elif isinstance(event, Data):
+                        if isinstance(current_part, Field):
+                            field_size += len(event.data)
+                            if field_size > 500_000:
+                                raise BadRequest('payload 文本过长')
+                            field_chunks.append(event.data)
+                            if not event.more_data:
+                                try:
+                                    payload_text = b''.join(field_chunks).decode('utf-8')
+                                except UnicodeDecodeError as exc:
+                                    raise BadRequest('payload 必须是有效的 UTF-8 JSON 对象') from exc
+                                current_part = None
+                                field_chunks = None
+                        elif isinstance(current_part, File):
+                            file_stream.write(event.data)
+                            if not event.more_data:
+                                file_stream.seek(0)
+                                files.append((
+                                    current_part.name,
+                                    FileStorage(file_stream, current_part.filename, current_part.name,
+                                                headers=current_part.headers),
+                                ))
+                                current_part = None
+                                file_stream = None
+            if not chunk:
+                break
+        if not saw_epilogue or current_part is not None or payload_text is None:
+            raise BadRequest('multipart 请求不完整或缺少 payload 字段')
+        return payload_text, files
+    except Exception:
+        if file_stream is not None:
+            file_stream.close()
+        for _, storage in files:
+            storage.close()
+        raise
+
+
 @app.post('/api/proposals')
 def external_proposals():
     """Queue external changes for a signed-in operator. Never return action tokens."""
-    data = request.get_json()
-    if not isinstance(data, dict):
-        raise BadRequest('请提供样品或研究记录方案')
-    conversation_id = chat_history.REVIEW_ID
-    if set(data) == {'operations'}:
-        proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
-        names = [card['sample_id'] for card in proposals]
-    elif set(data) == {'family_note'} and isinstance(data['family_note'], dict):
-        if 'families' not in app.blueprints:
-            raise BadRequest('当前版本尚未启用体系研究记录')
-        import family_notes
+    multipart = request.mimetype == 'multipart/form-data'
+    multipart_files = []
+    try:
+        if multipart:
+            raw_payload, multipart_files = _parse_strict_proposal_multipart()
+            try:
+                data = json.loads(raw_payload)
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
+                raise BadRequest('payload 必须是有效的 JSON 对象') from exc
+        else:
+            try:
+                data = request.get_json()
+            except RecursionError as exc:
+                raise BadRequest('请求 JSON 嵌套层级过深') from exc
+        _ensure_valid_utf8(data)
+        if not isinstance(data, dict):
+            raise BadRequest('请提供样品或研究记录方案')
+        conversation_id = chat_history.REVIEW_ID
+        staged = []
+        if set(data) == {'operations'}:
+            if multipart:
+                raise BadRequest('仅研究记录方案支持附带独立插图')
+            proposals = ai_chat.prepare_samples(data['operations'], conversation_id)
+            names = [card['sample_id'] for card in proposals]
+        elif set(data) == {'family_note'} and isinstance(data['family_note'], dict):
+            if 'families' not in app.blueprints:
+                raise BadRequest('当前版本尚未启用体系研究记录')
+            import family_notes
 
-        args = dict(data['family_note'])
-        family = models.family_name(args.get('family'))
-        with closing(models.get_db()) as conn:
-            current = family_notes.get(conn, family)
-        if args.pop('version', None) != current['version']:
-            raise Conflict('请先读取该体系最新研究记录并提供 version')
-        proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id)]
-        names = [family]
-    else:
-        raise BadRequest('请提交 operations 数组或单份 family_note')
-    batch_id = chat_history.append_review(', '.join(names), proposals)
-    response = jsonify(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
-                       batch_id=batch_id, review_url=url_for('index', _anchor=f'review={conversation_id}&batch={batch_id}'))
+            args = dict(data['family_note'])
+            family = models.family_name(args.get('family'))
+            with closing(models.get_db()) as conn:
+                current = family_notes.get(conn, family)
+            if args.pop('version', None) != current['version']:
+                raise Conflict('请先读取该体系最新研究记录并提供 version')
+            if multipart:
+                # Check structural args before spending CPU decoding images.
+                if args.keys() - {'operation', 'family', 'old_text', 'new_text'}:
+                    raise BadRequest('研究记录方案参数无效')
+                op = args.get('operation')
+                old_text = args.get('old_text')
+                if op == 'replace':
+                    if (not isinstance(old_text, str) or not old_text
+                            or current['content'].find(old_text) < 0
+                            or current['content'].find(old_text) != current['content'].rfind(old_text)):
+                        raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
+                elif op in ('append', 'create', 'rewrite') and not old_text:
+                    if op == 'create' and current['content']:
+                        raise Conflict('该体系已有正文，请使用局部替换或追加')
+                else:
+                    raise BadRequest('无效的研究记录操作')
+                args['new_text'], staged = family_notes.stage_proposal_images(
+                    multipart_files, args.get('new_text'), family)
+            proposals = [ai_chat.prepare_note(args, {family: current}, conversation_id, staged_images=staged)]
+            names = [family]
+        else:
+            raise BadRequest('请提交 operations 数组或单份 family_note')
+    finally:
+        for _, storage in multipart_files:
+            storage.close()
+    batch_id = chat_history.append_review(', '.join(names), proposals, proposal_images=staged)
+    payload = dict(state='pending', saved=False, count=len(proposals), conversation_id=conversation_id,
+                   batch_id=batch_id, review_url=url_for('index', _anchor=f'review={conversation_id}&batch={batch_id}'))
+    if staged:
+        payload['images'] = [{
+            'key': img['key'],
+            'id': img['id'],
+            'url': '/api/family-note/images/' + img['id'],
+            'filename': img['filename'],
+            'mime': img['mime'],
+            'size': img['size'],
+        } for img in staged]
+    response = jsonify(payload)
     response.cache_control.no_store = True
     return response, 202
 
@@ -592,8 +762,12 @@ def external_proposals():
 @app.route('/api/chat/conversations', methods=['GET', 'POST'])
 def chat_conversations():
     if request.method == 'POST':
-        return jsonify(chat_history.create_conversation()), 201
+        response = jsonify(chat_history.create_conversation())
+        response.headers['X-Server-Epoch'] = str(time.time())
+        response.cache_control.no_store = True
+        return response, 201
     response = jsonify(chat_history.list_conversations())
+    response.headers['X-Server-Epoch'] = str(time.time())
     response.cache_control.no_store = True
     return response
 
@@ -607,6 +781,7 @@ def chat_conversation(conversation_id):
         chat_history.delete_conversation(conversation_id, data['revision'])
         return jsonify(deleted=True)
     response = jsonify(chat_history.get_conversation(conversation_id, batch=request.args.get('batch')))
+    response.headers['X-Server-Epoch'] = str(time.time())
     response.cache_control.no_store = True
     return response
 
@@ -651,9 +826,14 @@ def sample_chat():
     model_data = {**data, 'messages': chat_history.model_messages(conversation, data['message']), 'images': images}
     if request.accept_mimetypes.best_match(('application/json', 'application/x-ndjson')) == 'application/x-ndjson':
         return Response(stream_with_context(stream_sample_chat(model_data, conversation, images)),
-                        mimetype='application/x-ndjson', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+                        mimetype='application/x-ndjson',
+                        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
+                                 'X-Server-Epoch': str(time.time())})
     result = ai_chat.chat(model_data, conversation['id'])
-    return jsonify(save_chat_turn(conversation, data['message'], result, images))
+    response = jsonify(save_chat_turn(conversation, data['message'], result, images))
+    response.headers['X-Server-Epoch'] = str(time.time())
+    response.cache_control.no_store = True
+    return response
 
 
 def stream_sample_chat(data, conversation, images):
@@ -663,7 +843,7 @@ def stream_sample_chat(data, conversation, images):
             for event in events:
                 if event['type'] == 'complete':
                     result = save_chat_turn(conversation, data['message'], event['result'], images)
-                    event = {'type': 'complete', 'conversation': result['conversation']}
+                    event = {'type': 'complete', 'conversation': result['conversation'], 'server_now': time.time()}
                 yield json.dumps(event, ensure_ascii=False) + '\n'
     except HTTPException as exc:
         yield json.dumps({'type': 'error', 'error': exc.description}, ensure_ascii=False) + '\n'
@@ -701,6 +881,18 @@ def chat_image(image_id):
     return _protected_file(send_from_directory(root, path.name, mimetype='image/jpeg', max_age=0))
 
 
+@app.route('/api/chat/proposal-images/<image_id>', methods=['GET'])
+def chat_proposal_image(image_id):
+    image = chat_history.get_proposal_image(image_id)
+    return Response(image['data'], mimetype=image['mime'], headers=family_notes.IMAGE_RESPONSE_HEADERS)
+
+
+def _with_server_epoch(response):
+    response.headers['X-Server-Epoch'] = str(time.time())
+    response.cache_control.no_store = True
+    return response
+
+
 @app.route('/api/chat/cancel', methods=['POST'])
 def cancel_sample_chat():
     data = request.get_json(silent=True)
@@ -709,8 +901,8 @@ def cancel_sample_chat():
     message = chat_history.get_action(data.get('token'))
     version = chat_history.transition(message, 'pending', 'cancelled')
     if message['conversation_id'] == chat_history.REVIEW_ID:
-        return jsonify(conversation_version=version)
-    return jsonify(chat_history.get_conversation(message['conversation_id']))
+        return _with_server_epoch(jsonify(conversation_version=version))
+    return _with_server_epoch(jsonify(chat_history.get_conversation(message['conversation_id'])))
 
 
 @app.route('/api/chat/confirm', methods=['POST'])
@@ -721,17 +913,38 @@ def confirm_sample_chat():
     message = chat_history.get_action(data.get('token'))
     if message['state'] != 'pending':
         raise Conflict('方案已处理或被后续消息替代')
+    if message['proposal_expires'] is not None and message['proposal_expires'] <= time.time():
+        chat_history.purge_expired_proposal_images()
+        raise BadRequest('方案已过期或被修改，请重新生成')
     conversation_id = message['conversation_id']
     with models.transaction() as conn:
         chat_history.transition(message, 'pending', 'confirming', conn=conn)
         proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
         if proposal.get('kind') == 'family_note':
+            expected_ids = proposal.get('image_ids') or []
+            if expected_ids:
+                staged_rows = conn.execute(
+                    'SELECT id, family, mime, data FROM proposal_images WHERE message_id = ?',
+                    (message['id'],),
+                ).fetchall()
+                by_id = {row['id']: row for row in staged_rows}
+                if set(by_id) != set(expected_ids) or any(row['family'] != proposal['family'] for row in staged_rows):
+                    raise Conflict('待确认的研究记录插图已失效，请重新提交方案')
+                for image_id in expected_ids:
+                    row = by_id[image_id]
+                    if conn.execute('SELECT 1 FROM family_images WHERE id=?', (image_id,)).fetchone():
+                        raise Conflict('图片已存在，请重新提交方案')
+                    conn.execute(
+                        'INSERT INTO family_images(id, family, mime, data) VALUES(?, ?, ?, ?)',
+                        (row['id'], proposal['family'], row['mime'], row['data']),
+                    )
             note = family_notes.save(conn, current, proposal['content'], 'ai', proposal['operation'])
             undo = ai_chat.signer('crystal-chat-undo').dumps(dict(
                 id=uuid.uuid4().hex, kind='family_note', conversation_id=conversation_id,
                 family=note['family'], version=note['version'], before=current['id']))
             revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
-            return jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision)
+            chat_history.cleanup_proposal_images(conn)
+            return _with_server_epoch(jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision))
         values = {'id': proposal['sample_id'], **proposal['changes']}
         creating = proposal['operation'] == 'create'
         if creating:
@@ -745,7 +958,7 @@ def confirm_sample_chat():
     result['conversation_id'] = conversation_id
     _sync_todo(result, current)
     chat_history.record_outcome(message, 'saved', result['todo_msg'])
-    return jsonify(result), 201 if creating else 200
+    return _with_server_epoch(jsonify(result)), 201 if creating else 200
 
 
 @app.route('/api/chat/undo', methods=['POST'])
@@ -767,7 +980,7 @@ def undo_sample_chat():
                 note = family_notes.save(conn, current, prior['content'] if prior else '', 'restore',
                                          prior['created_at'] if prior else '')
                 revision = chat_history.transition(message, 'undoing', 'undone', conn=conn)
-                return jsonify(note=note, conversation_id=conversation_id, conversation_version=revision)
+                return _with_server_epoch(jsonify(note=note, conversation_id=conversation_id, conversation_version=revision))
             sample_id = receipt['sample_id']
             if before is None:
                 models.delete_sample(sample_id, expected_sample=current, conn=conn)
@@ -783,7 +996,7 @@ def undo_sample_chat():
         _sync_todo(result, current)
     chat_history.record_outcome(message, 'undone', result['todo_msg'])
     result['conversation_id'] = conversation_id
-    return jsonify(result)
+    return _with_server_epoch(jsonify(result))
 
 
 @app.route('/api/samples/<sample_id>', methods=['DELETE'])

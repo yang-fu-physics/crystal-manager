@@ -15,8 +15,9 @@
 | `GET` / `HEAD` | `/api/samples/<sample_id>/attachments/<collection>/<attachment_id>` | 允许 | 允许 | 按原文件名下载附件原件（`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`） |
 | `GET` / `HEAD` | `/api/families` | 允许 | 允许 | 返回全部体系（含 0 样品但有研究记录的体系）：`[{"name", "count", "version"}]` |
 | `GET` / `HEAD` | `/api/families/<family_name>` | 允许 | 允许 | 返回体系当前研究记录 `content` 及版本元数据（支持含 `/` 的体系名，需 URL 编码）；无记录的已知体系返回 `content: ""`, `id: null`；未知体系返回 `404` |
-| `POST` | `/api/proposals` | `403` | **允许** | 提交待网页人工确认的样品或研究记录方案；返回 **`HTTP 202`** + 相对 `review_url` |
-| 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/families/rename`, `/api/families/parents/rename`, `/api/family-note*`, `/api/chat/*`, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
+| `GET` / `HEAD` | `/api/family-note/images/<image_id>` | 允许 | 允许 | 下载当前体系研究记录正文中引用的独立插图（`Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`）；未确认暂存图或仅存于历史版本的插图返回 `404` |
+| `POST` | `/api/proposals` | `403` | **允许** | 提交待网页人工确认的样品或研究记录方案（支持 JSON，或附带 1–8 张独立插图的 `multipart/form-data`）；返回 **`HTTP 202`** + 相对 `review_url` |
+| 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/families/rename`, `/api/families/parents/rename`, `/api/family-note` (`GET`/`PUT`/`DELETE`), `/api/family-note/history`, `/api/chat/*`（含 `/api/chat/proposal-images/*`）, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
 
 ### 令牌安全边界
 - 未配置、留空、纯空白或非字符串均视为关闭（`401`）。
@@ -50,26 +51,42 @@
 
 ## 3. `POST /api/proposals` 完整载荷契约
 
-请求体必须是 JSON 对象，且顶层键**严格二选一**：
-1. `{"operations": [ ... ]}`（1–10 项样品新建/修改）
-2. `{"family_note": { ... }}`（单份体系研究记录修改）
+支持两种内容类型：
+- **`application/json`**：请求体必须是 JSON 对象，顶层键**严格二选一**：
+  1. `{"operations": [ ... ]}`（1–10 项样品新建/修改）
+  2. `{"family_note": { ... }}`（单份体系研究记录纯文本或仅引用该体系已有插图的修改）
+- **`multipart/form-data`（仅限附带独立插图的 `family_note` 提案）**：
+  - 必须且仅包含一个文本表单字段 `payload`（UTF-8 JSON 字符串 `{"family_note": {...}}`，≤ 500 KB）；
+  - 以及 **1–8 个**图片文件字段，字段名 `<key>` 匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（不能为 `payload`，不可重复），且与 `family_note.new_text` 中的 `upload://<key>` 占位符**严格一一对应**；
+  - 仅支持静态 **PNG / JPEG / WebP**，单张 ≤ **12 MB**、≤ **1200 万像素**，整笔请求 ≤ **100 MB**。
 
-禁止同时包含两个键或任何额外顶层键（返回 `400`）。
+禁止同时包含 `operations` 与 `family_note`、附带多余顶层键，或通过 multipart 提交样品 `operations`（均返回 `400`）。
 
 ### 成功响应（`HTTP 202 Accepted`）
 ```json
 {
   "state": "pending",
   "saved": false,
-  "count": 2,
+  "count": 1,
   "conversation_id": "00000000000000000000000000000000",
   "batch_id": "0123456789abcdef0123456789abcdef",
-  "review_url": "/#review=00000000000000000000000000000000&batch=0123456789abcdef0123456789abcdef"
+  "review_url": "/#review=00000000000000000000000000000000&batch=0123456789abcdef0123456789abcdef",
+  "images": [
+    {
+      "key": "phase_diagram",
+      "id": "fedcba9876543210fedcba9876543210",
+      "url": "/api/family-note/images/fedcba9876543210fedcba9876543210",
+      "filename": "phase_diagram.png",
+      "mime": "image/png",
+      "size": 45120
+    }
+  ]
 }
 ```
+- `images` 字段仅在本次提交附带了新插图时返回；其中的 `id` 由服务端随机分配，且在网页人工确认前**不会**写入 `family_images`（确认前调用 `GET /api/family-note/images/<id>` 返回 `404`）。
 - `Cache-Control: no-store`，绝不返回 `proposal.token` 或 `undo_token`。
 - 所有新提交共享一个置顶审核会话。每次提交的 `batch_id` 独立，不会覆盖其他待确认卡片。请使用返回的完整 `review_url`，仅凭 `conversation_id` 无法定位到该批次。
-- 卡片签名有效期 **30 分钟（1800 秒）**；确认后撤销有效期同样为 **30 分钟**。
+- 卡片签名有效期 **30 分钟（1800 秒）**；确认后撤销有效期同样为 **30 分钟**。取消或过期后，暂存插图会自动清理。
 
 ---
 
@@ -141,11 +158,20 @@
 - `replace`：将正文里唯一匹配的 `old_text` 替换为 `new_text`（允许 `new_text` 为 `""` 以删除指定片段）。
 - `rewrite`：整篇替换为 `new_text`（仅在用户明确要求重写全文时使用）。
 
+### 独立插图上传与读取规则
+- **读取已有插图**：从 `GET /api/families/<family>` 的 `content` 中提取 `/api/family-note/images/<32位十六进制ID>`，使用只读或读写令牌 `GET`/`HEAD` 下载；仅当前正文引用的插图可下载（仅存于历史版本的插图返回 `404`）。
+- **随提案上传新插图**：
+  1. 在 `family_note.new_text` 中以字面 ASCII 的 Markdown 图片语法引用占位符，例如 `![相图](upload://phase_diagram)`（同一占位符可在正文中重复引用，亦支持引用式链接 `[ref]: upload://phase_diagram`，不支持反斜杠转义或 HTML 实体编码）；
+  2. 以 `multipart/form-data` 提交表单字段 `payload`（JSON）及与占位符同名的文件字段 `phase_diagram`（1–8 张静态 PNG / JPEG / WebP，单张 ≤ 12 MB、≤ 1200 万像素；辅助脚本只做基础文件、字段名与大小检查，最终 Markdown 占位符匹配由服务端统一校验）；
+  3. 服务端按 EXIF 纠正方向、剥离元数据并重编码，分配全新 32 位随机 ID 并将 `upload://<key>` 替换为 `/api/family-note/images/<id>`（展开后正文仍须 ≤ 100,000 字符）；
+  4. 图片先存入暂存表 `proposal_images`，仅已登录网页操作者在审核卡片中可预览（`/api/chat/proposal-images/<id>`）；点击「确认保存」后，插图与新版本正文在同一事务内原子写入 `family_images` 和 `family_versions` 并清理暂存副本；取消或 30 分钟过期后自动清理，不污染 `family_images`。
+  5. 修改正文时可同时保留该体系已有的 `/api/family-note/images/<已有ID>` 引用，仍严禁编造或跨体系引用其他体系的图片 ID（提交即报 `400`）。
+
 ### 网页 Markdown 渲染规范
 - 样品双向链接：`[[精确样品编号]]`（支持 1–120 字符，含空格、小数点、中文；不要写在反引号/代码块内）。
 - 数学公式：`$...$`（行内，定界符紧邻内容不留空格）与 `$$...$$`（行间），KaTeX MathML 渲染。
 - 任务清单：`- [ ]` / `- [x]`（只读复选框）。
-- 安全限制：禁用原始 HTML（`html: false`），网页研究记录支持独立上传和粘贴站内图片。外部令牌不能上传或下载这些图片，修改正文时保留原有图片引用，不编造或跨体系引用图片 ID，外链仅放行 `http://`、`https://`、`mailto:`。
+- 安全限制：禁用原始 HTML（`html: false`），站内插图统一使用 `/api/family-note/images/<32位十六进制ID>`，不加载外站图片，外链仅放行 `http://`、`https://`、`mailto:`。
 
 ---
 
@@ -153,8 +179,9 @@
 
 | 状态码 | 常见原因 | 处理方式 |
 | :---: | :--- | :--- |
-| `400` | 未知字段、空变更、超过批次/字符/标签上限、写入 `family="unclassified"`、`parent_compound="unclassified"` 或 `parent_compound=null`、元素符号无效、`replace` 的 `old_text` 匹配 0 次或多次、混合提交 `operations` 与 `family_note` | 修正载荷后重试；`replace` 不唯一时补充前后文行 |
+| `400` | 未知字段、空变更、超过批次/字符/标签/图片数量或大小像素上限、动态图/损坏图、`upload://<key>` 与上传文件字段名不匹配、写入 `family="unclassified"`、`parent_compound="unclassified"` 或 `parent_compound=null`、引用无效或跨体系插图 ID、元素符号无效、`replace` 的 `old_text` 匹配 0 次或多次、混合提交 `operations` 与 `family_note`、multipart 提交 `operations` | 修正载荷或图片文件后重试；`replace` 不唯一时补充前后文行 |
 | `401` | 令牌缺失、错误、已轮换或未在服务端 `config.py` 启用；或调用 `POST /api/proposals` 未带 Bearer 头 | 检查令牌配置与环境变量，切勿在回复中输出密钥 |
-| `403` | 用只读令牌（或与只读相同的读写令牌）调 `POST /api/proposals`；或尝试直接写库、删除、重命名或合并体系及母体、查看历史版本、代为确认 | 确认读写令牌与只读令牌不同；超出权限的操作引导用户到网页端执行 |
-| `404` | 样品不存在、附件类别/ID 不匹配、附件文件缺失、或体系不存在（无样品且无记录） | 先检索核对编号/体系名；写研究记录前须先让该体系至少有一个已确认保存的样品 |
+| `403` | 用只读令牌（或与只读相同的读写令牌）调 `POST /api/proposals`；或尝试直接写库、删除、重命名或合并体系及母体、查看历史版本、读取暂存预览图（`/api/chat/proposal-images/*`）、上传样品附件、代为确认 | 确认读写令牌与只读令牌不同；超出权限的操作引导用户到网页端执行 |
+| `404` | 样品不存在、附件类别/ID 不匹配、附件文件缺失、研究记录插图不存在/未确认/仅存于历史版本、或体系不存在（无样品且无记录） | 先检索核对编号/体系名或当前研究记录正文；写研究记录前须先让该体系至少有一个已确认保存的样品 |
 | `409` | `create` 样品编号已存在；或 `family_note` 的 `version` 已过期 / `create` 时体系已有正文 | 重新读取最新样品或 `GET /api/families/<name>` 刷新 `version` 后重新构造提案 |
+| `413` | 整笔 multipart 请求超过服务端 100 MB 上限 | 压缩图片或拆分为多次提交 |

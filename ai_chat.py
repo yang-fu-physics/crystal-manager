@@ -303,7 +303,7 @@ def prepare_change(operation, sample_id, changes, conversation_id):
             'token': signer().dumps(proposal)}
 
 
-def prepare_note(arguments, journals, conversation_id):
+def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
     family = models.family_name(arguments.get('family'))
     operation = arguments.get('operation')
     if family not in journals:
@@ -318,25 +318,78 @@ def prepare_note(arguments, journals, conversation_id):
     if operation == 'replace':
         if not isinstance(old, str) or not old or before.find(old) < 0 or before.find(old) != before.rfind(old):
             raise BadRequest('待替换原文必须唯一匹配，请补充上下文')
-        after = before.replace(old, new, 1)
+        old_start = before.find(old)
+        old_end = old_start + len(old)
+        insert_start = old_start
+        delta = len(new) - len(old)
+        after = before[:old_start] + new + before[old_end:]
     elif operation in ('append', 'create', 'rewrite') and not old:
         if operation == 'create' and before:
             raise Conflict('该体系已有正文，请使用局部替换或追加')
         if not new.strip():
             raise BadRequest('新增正文不能为空')
-        after = before + '\n\n' + new if operation == 'append' and before else new
+        if operation == 'append' and before:
+            old_start = len(before)
+            old_end = len(before)
+            insert_start = len(before) + 2
+            delta = len(new) + 2
+            after = before + '\n\n' + new
+        else:
+            old_start = 0
+            old_end = len(before)
+            insert_start = 0
+            delta = len(new) - len(before)
+            after = new
     else:
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
-    if family_notes.IMAGE_REF.search(after):
+    staged_ids = [image['id'] for image in staged_images]
+    after_occurrences = family_notes.active_image_occurrences(after)
+    active_after = {img_id for _, img_id in after_occurrences}
+    if staged_images:
+        staged_id_set = set(staged_ids)
+        actual_staged = sorted((pos, img_id) for pos, img_id in after_occurrences if img_id in staged_id_set)
+        expected_staged = sorted(
+            (insert_start + pos, image['id'])
+            for image in staged_images
+            for pos in image.get('positions', ())
+        )
+        if actual_staged != expected_staged:
+            raise BadRequest('上传的图片在最终正文中引用位置发生变化或与已有引用标签冲突，请检查插图语法并避免复用已有引用名')
+    after_uploads = family_notes.active_upload_occurrences(after)
+    if after_uploads:
+        preserved_uploads = set()
+        if before and operation in ('append', 'replace'):
+            for pos, key in family_notes.active_upload_occurrences(before):
+                if pos < old_start:
+                    preserved_uploads.add((pos, key))
+                elif pos >= old_end:
+                    preserved_uploads.add((pos + delta, key))
+        unbound = sorted({key for pos, key in after_uploads if (pos, key) not in preserved_uploads})
+        if unbound:
+            raise BadRequest(
+                '检测到未附带图片文件的插图占位符 '
+                + ', '.join('upload://' + key for key in unbound)
+                + '，请使用 multipart/form-data 上传对应图片'
+            )
+    if active_after or family_notes.IMAGE_REF.search(after):
         with closing(models.get_db()) as conn:
-            family_notes.validate_images(conn, family, after)
+            family_notes.validate_images(conn, family, after, allowed_ids=set(staged_ids), active_ids=active_after)
     if before == after:
         raise BadRequest('研究记录没有变化')
     card = dict(kind='family_note', family=family, operation=operation)
-    token = signer().dumps(dict(**card, id=uuid.uuid4().hex, conversation_id=conversation_id,
-                                version=current['version'], content=after))
-    return dict(**card, token=token, diff=family_notes.changes(before, after))
+    signed = dict(**card, id=uuid.uuid4().hex, conversation_id=conversation_id,
+                  version=current['version'], content=after)
+    if staged_ids:
+        signed['image_ids'] = staged_ids
+    token = signer().dumps(signed)
+    result = dict(**card, token=token, diff=family_notes.changes(before, after))
+    if staged_images:
+        result['images'] = [
+            {k: image[k] for k in ('id', 'key', 'filename', 'mime', 'size')}
+            for image in staged_images
+        ]
+    return result
 
 
 def confirmed_change(token, conversation_id, *, conn=None):

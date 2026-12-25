@@ -21,7 +21,7 @@ def review_summary(conn, now):
     count = conn.execute(
         "SELECT count(*) FROM chat_messages WHERE conversation_id=? AND state='pending' AND proposal_expires>?",
         (REVIEW_ID, now)).fetchone()[0]
-    return {'external_review': True, 'pending_count': count}
+    return {'external_review': True, 'pending_count': count, 'pending_count_at': now}
 
 
 def list_conversations():
@@ -198,31 +198,76 @@ def append_turn(conversation, content, result, images=()):
     return get_conversation(conversation['id'])
 
 
-def append_review(title, proposals):
+def cleanup_proposal_images(conn, now=None):
+    cutoff = time.time() if now is None else now
+    if conn.execute('SELECT 1 FROM proposal_images LIMIT 1').fetchone() is None:
+        return 0
+    deleted = conn.execute(
+        "DELETE FROM proposal_images WHERE EXISTS ("
+        "SELECT 1 FROM chat_messages m WHERE m.id = proposal_images.message_id "
+        "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
+        (cutoff,),
+    ).rowcount
+    if deleted and conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
+        conn.execute('PRAGMA incremental_vacuum').fetchall()
+    return deleted
+
+
+def purge_expired_proposal_images(now=None):
+    with models.transaction() as conn:
+        return cleanup_proposal_images(conn, now=now)
+
+
+def get_proposal_image(image_id):
+    now = time.time()
+    with closing(models.get_db()) as conn:
+        row = conn.execute(
+            "SELECT p.id, p.family, p.filename, p.mime, p.data, m.state, m.proposal_expires "
+            "FROM proposal_images p JOIN chat_messages m ON m.id = p.message_id WHERE p.id = ?",
+            (image_id,),
+        ).fetchone()
+    if row is None:
+        raise NotFound('图片不存在或已失效')
+    if row['state'] != 'pending' or row['proposal_expires'] is None or row['proposal_expires'] <= now:
+        purge_expired_proposal_images(now=now)
+        raise NotFound('图片不存在或已失效')
+    return dict(row)
+
+
+def append_review(title, proposals, proposal_images=()):
     now = config.get_local_now().isoformat()
     with models.transaction() as conn:
+        cleanup_proposal_images(conn)
         conn.execute(
             "INSERT INTO chat_conversations (id, title, created_at, updated_at, revision) VALUES (?, ?, ?, ?, 1) "
             "ON CONFLICT(id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at",
             (REVIEW_ID, 'External API · 修改审核', now, now))
-        return _insert_turn(conn, REVIEW_ID, title, {'reply': '', 'proposals': proposals}, (), now)
+        return _insert_turn(conn, REVIEW_ID, title, {'reply': '', 'proposals': proposals}, (), now,
+                            proposal_images=proposal_images)
 
 
-def _insert_turn(conn, conversation_id, content, result, images, now):
+def _insert_turn(conn, conversation_id, content, result, images, now, *, proposal_images=()):
     message_id = uuid.uuid4().hex
     conn.execute('INSERT INTO chat_messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
                  (message_id, conversation_id, 'user', content, now))
     conn.executemany('INSERT INTO chat_images (id, message_id, filename) VALUES (?, ?, ?)',
                      [(image['id'], message_id, image['filename']) for image in images])
     for index, proposal in enumerate(result['proposals'] or [None]):
+        card_id = uuid.uuid4().hex
         conn.execute(
             'INSERT INTO chat_messages (id, conversation_id, role, content, proposal, proposal_token, proposal_expires, state, created_at) '
             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (uuid.uuid4().hex, conversation_id, 'assistant', result['reply'] if index == 0 else '',
+            (card_id, conversation_id, 'assistant', result['reply'] if index == 0 else '',
              json.dumps(proposal, ensure_ascii=False) if proposal is not None else None,
              proposal['token'] if proposal is not None else None,
              time.time() + 1800 if proposal is not None else None,
              'pending' if proposal is not None else 'complete', now))
+        if index == 0 and proposal_images:
+            conn.executemany(
+                'INSERT INTO proposal_images (id, message_id, family, filename, mime, data) VALUES (?, ?, ?, ?, ?, ?)',
+                [(img['id'], card_id, img['family'], img['filename'], img['mime'], img['data'])
+                 for img in proposal_images],
+            )
     return message_id
 
 
@@ -250,6 +295,8 @@ def transition(message, expected, state, *, undo_token=None, outcome='', conn=No
             (state, undo_token, undo_token, time.time() + 1800, outcome, message['id'], expected))
         if updated.rowcount != 1:
             raise Conflict('此操作已处理或被后续消息替代，请重新加载会话')
+        if state in ('cancelled', 'superseded', 'failed'):
+            cleanup_proposal_images(conn)
         updated_at = config.get_local_now().isoformat()
         conn.execute('UPDATE chat_conversations SET revision = revision + 1, updated_at = ? WHERE id = ?',
                      (updated_at, message['conversation_id']))

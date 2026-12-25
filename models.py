@@ -7,6 +7,7 @@ import json
 import os
 import hashlib
 import re
+import time
 from pathlib import Path
 from datetime import datetime
 import config
@@ -160,6 +161,16 @@ has_pdf INTEGER DEFAULT 0,
         );
         CREATE INDEX IF NOT EXISTS chat_images_message ON chat_images(message_id);
 
+        CREATE TABLE IF NOT EXISTS proposal_images (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+            family TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            data BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS proposal_images_message ON proposal_images(message_id);
+
     """)
 
     # Dynamic migration for other_files (backwards compatibility)
@@ -259,6 +270,16 @@ has_pdf INTEGER DEFAULT 0,
     cursor.execute("""UPDATE chat_messages SET state='failed', outcome=?
                       WHERE state IN ('confirming','undoing')""",
                    ('上次操作被中断，请核对样品现状后再继续。',))
+    if cursor.execute('SELECT 1 FROM proposal_images LIMIT 1').fetchone() is not None:
+        deleted = cursor.execute(
+            """DELETE FROM proposal_images WHERE EXISTS (
+                   SELECT 1 FROM chat_messages m
+                   WHERE m.id = proposal_images.message_id
+                     AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))""",
+            (time.time(),),
+        ).rowcount
+        if deleted and cursor.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
+            cursor.execute('PRAGMA incremental_vacuum').fetchall()
     conn.commit()
     conn.close()
 

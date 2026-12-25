@@ -17,6 +17,7 @@
 - 在与生产相同的平台和 Python 版本上，用独立工具环境运行 `pip-compile --generate-hashes -o requirements.lock requirements.txt`。审查并归档锁文件，在干净的部署环境运行 `python -m pip install --require-hashes -r requirements.lock` 和 `python -m pip check`。更新依赖时重新生成锁文件并回归测试。随包前端库需另行核对版本。
 - Dependabot 每周检查 pip 清单。[版本更新策略](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#versioning-strategy)保留已允许新版的范围。新环境仍可能安装允许范围内的新主版本。安全告警需要在 GitHub 仓库设置中单独启用，按实际部署的锁文件核对公告。
 - 图片预览和 AI 读图会解码 TIFF。Pillow 13.0.0 包含 [TIFF 解码修复](https://github.com/advisories/GHSA-462x-pgg6-55fp)，[不再支持 Python 3.10](https://pillow.readthedocs.io/en/stable/installation/python-support.html)。升级时重新生成旧锁文件，迁移前避免处理不可信 TIFF。
+- 体系研究记录的服务端插图鉴权与外部提案占位符校验依赖纯 Python 的 `markdown-it-py`（与前端内置 `markdown-it` + `dollarmath` 语义对齐）。升级后须在服务虚拟环境中运行 `python -m pip install -r requirements.txt` 并重新生成锁文件，随后执行全量测试验证。
 - 升级到 OpenAI SDK 3.x 时，按 [HTTPX2 迁移说明](https://github.com/openai/openai-python/blob/main/httpx2.md)核对操作系统的 CA 证书和反代连接，再验证流式聊天和识别。项目仍直接使用 `httpx`。
 
 ## English
@@ -32,6 +33,8 @@ Run as a dedicated user with `umask 077` or equivalent ACLs. Review existing per
 Use pip-tools on a matching build platform to create and archive a reviewed lock file with hashes using the commands above. Verify installation with pip check and regression tests. Review the bundled frontend libraries separately. Weekly [Dependabot version updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#versioning-strategy) preserve ranges that already allow the release. Fresh installs can still select a new major version. Enable security alerts separately in GitHub and check advisories against the deployed lock file.
 
 Previews and AI image processing decode TIFF files. Pillow 13.0.0 includes the [TIFF decoder fix](https://github.com/advisories/GHSA-462x-pgg6-55fp) and [drops Python 3.10 support](https://pillow.readthedocs.io/en/stable/installation/python-support.html). Regenerate any existing lock file when upgrading and avoid untrusted TIFF files until migration.
+
+Server-side journal image authorization and external proposal placeholder validation use pure-Python `markdown-it-py` (aligned with the bundled browser `markdown-it` + `dollarmath` parser). Run `python -m pip install -r requirements.txt` in the service environment when upgrading, regenerate any lock file, and run the test suite to verify parity.
 
 When moving to OpenAI SDK 3.x, check system CA certificates and proxy connections against the [HTTPX2 migration guide](https://github.com/openai/openai-python/blob/main/httpx2.md). Verify chat streaming and image recognition. The application still imports `httpx` directly.
 

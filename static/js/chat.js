@@ -22,6 +22,7 @@ const chatCopy = {
         examples: ['列出最近的样品', '解读当前样品的 EDX 图片', '将 CG-001、CG-002 的烧制耗时改为 72 小时'],
         user: '你', assistant: '助手', thinking: '正在读取样品并生成回复…', saving: '正在保存已确认的变更…',
         create: '待确认：新建样品 ', update: '待确认：修改样品 ', before: '修改前', after: '修改后',
+        proposalImages: '待上传插图', savedImages: '已保存插图', discardedImages: '未保存插图',
         confirm: '确认保存', cancel: '取消', pending: '尚未保存 · 方案 30 分钟内有效',
         cancelled: '已取消，未保存。', replaced: '已由后续消息替代，未保存。',
         saved: '已保存，30 分钟内可撤销。样品列表已刷新，当前表单草稿保留。重新点击样品可查看已保存数据。',
@@ -57,6 +58,7 @@ const chatCopy = {
         examples: ['List recent samples', 'Interpret this sample’s saved EDX images', 'Change sintering duration to 72 hours for CG-001 and CG-002'],
         user: 'You', assistant: 'Assistant', thinking: 'Reading samples and preparing a reply…', saving: 'Saving your confirmed changes…',
         create: 'Confirm new sample: ', update: 'Confirm sample update: ', before: 'Before', after: 'After',
+        proposalImages: 'Proposed images', savedImages: 'Saved images', discardedImages: 'Unsaved images',
         confirm: 'Confirm save', cancel: 'Cancel', pending: 'Not saved · Proposal expires in 30 minutes',
         cancelled: 'Cancelled. Nothing saved.', replaced: 'Superseded by your next message. Nothing saved.',
         saved: 'Saved. Undo is available for 30 minutes. The sample list was refreshed; your form draft was preserved. Select the sample again to view saved data.',
@@ -106,6 +108,10 @@ let chatConversationList = [];
 let chatBusy = false;
 let chatReplyController = null;
 let chatPendingImages = [];
+const chatExpiryTimers = new Map();
+let chatClockOffsetSec = 0;
+let chatClockSynced = false;
+let chatPendingCountEpoch = 0;
 const rememberedChatWidth = localStorage.getItem('crystal-chat-width');
 let chatWidth = rememberedChatWidth === null ? 360 : Number(rememberedChatWidth);
 if (!Number.isFinite(chatWidth)) chatWidth = 360;
@@ -184,7 +190,22 @@ function setChatBusy(busy, status = '') {
     if (busy && chatSmallScreen.matches) document.getElementById('aiChatClose').focus({preventScroll: true});
     if (!busy) openReviewLink();
 }
+function clearChatExpiryTimer(id) {
+    const timer = chatExpiryTimers.get(id);
+    if (timer !== undefined) {
+        clearTimeout(timer);
+        chatExpiryTimers.delete(id);
+    }
+}
+function clearChatExpiryTimers() {
+    for (const timer of chatExpiryTimers.values()) clearTimeout(timer);
+    chatExpiryTimers.clear();
+}
+function currentChatEpochSec() {
+    return Date.now() / 1000 + chatClockOffsetSec;
+}
 function showChatWelcome() {
+    clearChatExpiryTimers();
     chatMessages.replaceChildren();
     const welcome = chatElement('div', 'ai-chat-welcome', chatText('welcome'));
     const examples = chatElement('div', 'ai-chat-examples');
@@ -276,8 +297,19 @@ function chatValue(field, value) {
     if (field === 'actual_masses') return value.length ? value.map(item => `${item.element}: ${item.mass.toFixed(4)} g`).join('\n') : '—';
     return String(value);
 }
+function syncChatClockEpoch(epoch) {
+    const serverEpoch = Number(epoch);
+    if (Number.isFinite(serverEpoch) && serverEpoch > 0) {
+        chatClockOffsetSec = serverEpoch - Date.now() / 1000;
+        chatClockSynced = true;
+    }
+}
+function syncChatClock(response) {
+    syncChatClockEpoch(response?.headers?.get?.('X-Server-Epoch'));
+}
 async function chatRequest(url, options) {
     const response = await apiFetch(url, options);
+    syncChatClock(response);
     const data = await response.json();
     if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
     return data;
@@ -286,6 +318,7 @@ async function readChatReply(options, onEvent) {
     const response = await apiFetch('/api/chat', {
         ...options, headers: {...options.headers, Accept: 'application/x-ndjson'},
     });
+    syncChatClock(response);
     if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
         if (response.status === 413) throw new Error(currentLang === 'zh' ? '上传内容超过服务器大小限制' : 'Upload exceeds server limit');
         const data = await response.json();
@@ -305,7 +338,10 @@ async function readChatReply(options, onEvent) {
             buffer = lines.pop();
             for (const line of lines) {
                 const event = JSON.parse(line);
-                if (event.type === 'complete') return event.conversation;
+                if (event.type === 'complete') {
+                    syncChatClockEpoch(event.server_now);
+                    return event.conversation;
+                }
                 if (event.type === 'error') throw new Error(event.error);
                 onEvent(event);
             }
@@ -328,7 +364,28 @@ async function loadChatConversations() {
     chatConversationList = await chatRequest('/api/chat/conversations');
     renderChatConversations();
 }
-function setChatConversation(conversation, render = true) {
+function setChatConversation(conversation, render = true, adjustInFlightExpiry = true) {
+    if (render && typeof conversation.server_now === 'number') {
+        syncChatClockEpoch(conversation.server_now);
+    }
+    if (conversation.external_review && typeof conversation.pending_count === 'number') {
+        chatPendingCountEpoch = typeof conversation.pending_count_at === 'number'
+            ? conversation.pending_count_at
+            : currentChatEpochSec();
+        if (!render && adjustInFlightExpiry && Array.isArray(conversation.messages)) {
+            const expiredSinceCount = conversation.messages.filter(item =>
+                item.state === 'pending' && !item.can_confirm
+                && typeof item.proposal_expires === 'number'
+                && item.proposal_expires > chatPendingCountEpoch
+            ).length;
+            if (expiredSinceCount > 0) {
+                conversation = {
+                    ...conversation,
+                    pending_count: Math.max(0, conversation.pending_count - expiredSinceCount),
+                };
+            }
+        }
+    }
     chatConversation = conversation;
     const {messages, ...summary} = conversation;
     chatConversationList = [summary, ...chatConversationList.filter(item => item.id !== conversation.id)]
@@ -390,6 +447,7 @@ function renderReviewPage() {
 }
 
 function renderChatConversation() {
+    clearChatExpiryTimers();
     chatMessages.replaceChildren();
     const review = !!chatConversation.external_review;
     chatPanel.classList.toggle('ai-review', review);
@@ -403,22 +461,138 @@ function renderChatConversation() {
     });
     scrollChat();
 }
-function updateChatProposal(message, state, data) {
+async function updateChatProposal(message, state, data) {
     const version = data.conversation_version;
-    // Claiming and completing this card each increments the revision once.
-    // Leave our revision stale if another device changed the conversation too.
-    if (chatConversation.external_review || version.revision === chatConversation.revision + 2) {
-        setChatConversation({...chatConversation, ...version}, false);
-    }
+    const expectedDelta = state === 'cancelled' ? 1 : 2;
+    const concurrentReviewChange = Boolean(
+        chatConversation.external_review
+        && typeof version?.revision === 'number'
+        && version.revision !== chatConversation.revision + expectedDelta
+    );
+    clearChatExpiryTimer(message.id);
     Object.assign(message, {
         state, can_confirm: false, can_undo: state === 'saved', outcome: data.todo_msg,
     });
     if (state === 'saved') message.undo_token = data.undo_token;
     const scrollTop = chatMessages.scrollTop;
+    if (concurrentReviewChange) {
+        // Another tab/session modified the review queue; drop stale local expiry timers
+        // and reload this review page so card states, timers, and pending_count stay exact.
+        clearChatExpiryTimers();
+        setChatConversation({...chatConversation, ...version}, false, false);
+        chatMessages.querySelector(`[data-message-id="${message.id}"]`)?.replaceWith(chatProposalCard(message));
+        chatMessages.scrollTop = scrollTop;
+        try {
+            await loadChatConversation(chatConversation.id, chatConversation.newer ? chatConversation.batch_id : null);
+            chatMessages.scrollTop = scrollTop;
+        } catch {
+            // Keep authoritative server pending_count and cleared stale timers if reload fails.
+        }
+        return;
+    }
+    // Claiming and completing this card each increments the revision once.
+    // Leave our revision stale if another device changed the conversation too.
+    if (chatConversation.external_review || version.revision === chatConversation.revision + 2) {
+        setChatConversation({...chatConversation, ...version}, false);
+    }
     chatMessages.querySelector(`[data-message-id="${message.id}"]`).replaceWith(chatProposalCard(message));
     chatMessages.scrollTop = scrollTop;
 }
+function formatChatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+function chatProposalImages(message) {
+    const images = message.proposal?.images;
+    if (!images?.length) return null;
+    const diffText = Array.isArray(message.proposal?.diff) ? message.proposal.diff.join('\n') : '';
+    const orderedImages = images
+        .map((image, idx) => {
+            const pos = diffText ? diffText.indexOf('/api/family-note/images/' + image.id) : -1;
+            return {image, pos: pos < 0 ? Number.MAX_SAFE_INTEGER : pos, idx};
+        })
+        .sort((a, b) => a.pos - b.pos || a.idx - b.idx)
+        .map(item => item.image);
+    const prefix = message.state === 'pending' && message.can_confirm
+        ? '/api/chat/proposal-images/'
+        : (message.state === 'saved' || message.state === 'undone' ? '/api/family-note/images/' : '');
+    const headingKey = message.state === 'pending' && message.can_confirm
+        ? 'proposalImages'
+        : (prefix ? 'savedImages' : 'discardedImages');
+    const section = chatElement('div', 'ai-proposal-images');
+    section.append(chatElement('div', 'ai-chat-diff-label', `${chatText(headingKey)} (${orderedImages.length})`));
+    const gallery = chatElement('div', 'ai-chat-message-images');
+    orderedImages.forEach(image => {
+        const meta = [image.key, formatChatBytes(image.size)].filter(Boolean).join(' · ');
+        const idTag = image.id ? chatElement('code', 'ai-proposal-image-id', image.id) : null;
+        if (prefix) {
+            const url = prefix + encodeURIComponent(image.id);
+            const link = chatElement('a', 'ai-chat-image ai-proposal-image');
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            const thumbnail = document.createElement('img');
+            thumbnail.src = url;
+            thumbnail.alt = image.filename;
+            thumbnail.loading = 'lazy';
+            link.append(thumbnail, chatElement('span', '', image.filename), chatElement('small', '', meta));
+            if (idTag) link.append(idTag);
+            gallery.append(link);
+        } else {
+            const item = chatElement('div', 'ai-chat-image ai-proposal-image ai-proposal-image-discarded');
+            item.append(chatElement('span', '', image.filename), chatElement('small', '', meta));
+            if (idTag) item.append(idTag);
+            gallery.append(item);
+        }
+    });
+    section.append(gallery);
+    return section;
+}
+function markChatProposalExpired(message) {
+    if (message.state !== 'pending' || !message.can_confirm) return false;
+    message.can_confirm = false;
+    if (chatConversation?.external_review && typeof chatConversation.pending_count === 'number'
+            && chatConversation.pending_count > 0
+            && typeof message.proposal_expires === 'number'
+            && message.proposal_expires > chatPendingCountEpoch) {
+        chatConversation.pending_count--;
+        const summary = chatConversationList.find(item => item.id === chatConversation.id);
+        if (summary && summary.pending_count > 0) summary.pending_count--;
+        renderChatConversations();
+    }
+    return true;
+}
+function scheduleChatProposalExpiry(message) {
+    clearChatExpiryTimer(message.id);
+    if (message.state !== 'pending' || !message.can_confirm || typeof message.proposal_expires !== 'number'
+            || !chatClockSynced) return;
+    const remainingMs = Math.ceil((message.proposal_expires - currentChatEpochSec()) * 1000);
+    if (remainingMs <= 0) {
+        markChatProposalExpired(message);
+        return;
+    }
+    const timer = setTimeout(() => {
+        if (chatExpiryTimers.get(message.id) !== timer) return;
+        chatExpiryTimers.delete(message.id);
+        if (!chatConversation || message.state !== 'pending' || !message.can_confirm) return;
+        const currentCard = chatMessages.querySelector(`[data-message-id="${message.id}"]`);
+        if (!currentCard) return;
+        const leftMs = Math.ceil((message.proposal_expires - currentChatEpochSec()) * 1000);
+        if (leftMs > 0) {
+            scheduleChatProposalExpiry(message);
+            return;
+        }
+        markChatProposalExpired(message);
+        const scrollTop = chatMessages.scrollTop;
+        currentCard.replaceWith(chatProposalCard(message));
+        chatMessages.scrollTop = scrollTop;
+    }, Math.min(remainingMs, 2147483647));
+    chatExpiryTimers.set(message.id, timer);
+}
 function chatProposalCard(message) {
+    scheduleChatProposalExpiry(message);
     const proposal = message.proposal;
     const card = chatElement('section', 'ai-chat-proposal');
     card.dataset.messageId = message.id;
@@ -426,6 +600,8 @@ function chatProposalCard(message) {
     if (note) {
         card.append(chatElement('h3', '', t('journal.' + proposal.operation) + ' · ' + proposal.family),
             lineDiff(proposal.diff));
+        const gallery = chatProposalImages(message);
+        if (gallery) card.append(gallery);
     } else {
         card.append(chatElement('h3', '', chatText(proposal.operation) + proposal.sample_id));
     }
@@ -470,7 +646,7 @@ function chatProposalCard(message) {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({token: proposal.token}),
             });
-            if (chatConversation.external_review) updateChatProposal(message, 'cancelled', conversation);
+            if (chatConversation.external_review) await updateChatProposal(message, 'cancelled', conversation);
             else setChatConversation(conversation);
         } catch (error) {
             outcome.textContent = error.message;
@@ -486,7 +662,7 @@ function chatProposalCard(message) {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({token: proposal.token}),
             });
-            updateChatProposal(message, 'saved', data);
+            await updateChatProposal(message, 'saved', data);
             if (note) journal.updated(data.note);
             else await loadSampleList(searchInput.value, true);
         } catch (error) {
@@ -527,7 +703,7 @@ function chatProposalCard(message) {
                 showForm(t('form.newSampleTitle'), false, false);
                 updateChatContext();
             }
-            updateChatProposal(message, 'undone', data);
+            await updateChatProposal(message, 'undone', data);
             if (note) journal.updated(data.note);
             else await loadSampleList(searchInput.value, true);
         } catch (error) {
@@ -723,6 +899,7 @@ chatDelete.addEventListener('click', async () => {
             method: 'DELETE', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({revision: conversation.revision}),
         });
+        clearChatExpiryTimers();
         chatConversation = null;
         chatConversationList = chatConversationList.filter(item => item.id !== conversation.id);
         localStorage.removeItem('crystal-chat-conversation');

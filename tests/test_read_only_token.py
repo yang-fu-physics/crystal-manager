@@ -51,7 +51,7 @@ def test_token_cannot_access_other_routes_or_methods(app, read_headers, logged_i
             path = re.sub(r'<[^>]+>', '1', rule.rule)
             methods = rule.methods
             if rule.endpoint in ('list_samples', 'get_sample', 'download_sample_attachment',
-                                 'families.index', 'families.detail'):
+                                 'families.index', 'families.detail', 'families.image'):
                 methods = methods - {'GET', 'HEAD'}
             for method in methods:
                 response = reader.open(path, method=method, headers=read_headers, json={})
@@ -243,3 +243,167 @@ def test_token_reads_current_journal_only(client, app, read_headers):
         assert reader.get('/api/family-note/history?name=中文/A', headers=read_headers).status_code == 403
         assert reader.get('/api/families/missing', headers=read_headers).status_code == 404
         assert reader.post('/api/families/rename', headers=read_headers, json={}).status_code == 403
+
+
+def test_token_reads_current_journal_images_only(client, app, read_headers):
+    from PIL import Image
+
+    key = 'a' * 32
+    img_path = '/api/family-note/images/' + key
+    content = f'![相图]({img_path})'
+    models.create_sample({'id': 'A', 'family': 'NiBiTe'})
+    note_url = '/api/family-note?name=NiBiTe'
+    buf = BytesIO()
+    Image.new('RGB', (16, 12), 'blue').save(buf, 'PNG')
+    buf.seek(0)
+    saved = client.put(note_url, headers={'If-Match': client.get(note_url).headers['ETag']},
+                       data={'content': content, key: (buf, 'phase.png')})
+    assert saved.status_code == 200
+    expected_bytes = client.get(img_path).data
+
+    reader = app.test_client()
+    res = reader.get(img_path, headers=read_headers)
+    assert res.status_code == 200
+    assert res.data == expected_bytes
+    assert res.mimetype == 'image/png'
+    assert res.cache_control.no_store
+    assert res.headers['X-Content-Type-Options'] == 'nosniff'
+    assert 'sandbox' in res.headers['Content-Security-Policy']
+    assert 'Set-Cookie' not in res.headers
+    head = reader.head(img_path, headers=read_headers)
+    assert head.status_code == 200 and head.data == b'' and head.content_length == len(expected_bytes)
+    assert reader.get(img_path).status_code == 401
+    assert reader.get('/api/chat/proposal-images/' + key, headers=read_headers).status_code == 403
+
+    edited = client.put(note_url, headers={'If-Match': saved.headers['ETag']}, json={'content': 'removed image'})
+    assert edited.status_code == 200
+    assert client.get(img_path).status_code == 200
+    assert reader.get(img_path, headers=read_headers).status_code == 404
+
+    restored = client.put(note_url, headers={'If-Match': edited.headers['ETag']}, json={'restore': saved.json['id']})
+    assert restored.status_code == 200
+    assert reader.get(img_path, headers=read_headers).status_code == 200
+
+
+def test_token_rejects_non_image_external_suffixed_and_code_references(client, app, monkeypatch, read_headers):
+    from PIL import Image
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer-token', raising=False)
+    writer_headers = {'Authorization': 'Bearer writer-token'}
+    key = 'b' * 32
+    img_path = '/api/family-note/images/' + key
+    models.create_sample({'id': 'A', 'family': 'NiBiTe'})
+    note_url = '/api/family-note?name=NiBiTe'
+    buf = BytesIO()
+    Image.new('RGB', (16, 12), 'green').save(buf, 'PNG')
+    buf.seek(0)
+    saved = client.put(note_url, headers={'If-Match': client.get(note_url).headers['ETag']},
+                       data={'content': f'![ok]({img_path})', key: (buf, 'ok.png')})
+    assert saved.status_code == 200
+    etag = saved.headers['ETag']
+
+    reader = app.test_client()
+    # Non-active / non-site-local references must NOT grant token access (GET or HEAD).
+    for inactive_md in (
+        f'![Fig](https://example.test{img_path}.png)',
+        f'![Fig](https://example.test{img_path})',
+        f'![Fig]({img_path}.png)',
+        f'![Fig]({img_path}/extra)',
+        f'![Fig]({img_path}?v=1)',
+        f'[Link]({img_path})',
+        f'`![Fig]({img_path})`',
+        f'`{img_path}`',
+        f'```md\n![Fig]({img_path})\n```',
+        f'~~~\n![Fig]({img_path})\n~~~',
+        f'Paragraph\n\n    ![Fig]({img_path})',
+        f'\\![Fig]({img_path})',
+        # Round 2 F1: list-nested fenced code, link titles, math blocks/inline math, ref-def titles.
+        f'- ~~~\n  ![Fig]({img_path})\n  ~~~',
+        f'1. ```\n   ![Fig]({img_path})\n   ```',
+        f'- > ~~~\n  > ![Fig]({img_path})\n  > ~~~',
+        f'[link](https://example.test "![Fig]({img_path})")',
+        f"[link](https://example.test '![Fig]({img_path})')",
+        f'[x][r]\n\n[r]: https://example.test "![Fig]({img_path})"',
+        f'$$\n![Fig]({img_path})\n$$',
+        f'$$![Fig]({img_path})$$',
+        f'$![Fig]({img_path})$',
+        f'> $$\n> ![Fig]({img_path})\n> $$',
+        f'- $$\n  ![Fig]({img_path})\n  $$',
+        f'>     ![Fig]({img_path})',
+        f'![![Fig]({img_path})](https://example.test/outer.png)',
+        # Round 3 F1-F4: list-item indented code, multiline ref-def title, explicit missing ref, cross-block images.
+        f'-     ![Fig]({img_path})',
+        f'[r]: https://example.com "intro\n![Fig]({img_path})\nend"\n\n[text][r]',
+        f'![fig][missing]\n\n[fig]: {img_path}',
+        f'- ![foo\n- bar]({img_path})',
+        f'![Fig\n\ncaption]({img_path})',
+        # Round 4 F1-F2: browser DollarMath parity (mid-line $$ close, Unicode subscript digits) and U+FEFF ref labels.
+        f'$$x$$ (1)\n![Fig]({img_path})\n$$y$$',
+        f'H\u2082$![Fig]({img_path})$',
+        f'![Fig][fig]\n\n[fig\uFEFF]: https://example.org/a.png\n[fig]: {img_path}',
+        f'[\uFEFF]: {img_path}\n\n![Fig][\uFEFF]',
+        f'a $$ ![Fig]({img_path}) $$ b',
+        f'[a $b ![Fig]({img_path})](https://example.test) c$',
+        # Round 5 F1-F2: URL whitespace (U+0085/U+001F not trimmed in JS) & table U+FEFF column pruning.
+        f'![Fig](\x85{img_path})',
+        f'![Fig]({img_path}\x85)',
+        f'![Fig](\x1f{img_path})',
+        f'![Fig](&#x85;{img_path})',
+        f'\ufeff| a |\n| --- |\n| data | ![Fig]({img_path}) |',
+        # Round 6 F1: backslash before space in link/reference destination ends destination cleanly before title in JS.
+        f'[a](https://example.test\\ "![Fig]({img_path})")',
+        f'[r]: https://example.test\\ "![Fig]({img_path})"\n\n[a][r]',
+        # Round 7 F1: >8-digit zero-padded decimal/hex numeric entities decoded by browser markdown-it fallback.
+        f'[a](https&#000000058;//example.org "![Fig]({img_path})")',
+        f'[a](<https&#x00000003a;//example.org> "![Fig]({img_path})")',
+        f'![Fig](&#000000001;{img_path})',
+    ):
+        updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
+        assert updated.status_code == 200, inactive_md
+        etag = updated.headers['ETag']
+        assert client.get(img_path).status_code == 200
+        for hdr in (read_headers, writer_headers):
+            assert reader.get(img_path, headers=hdr).status_code == 404, inactive_md
+            assert reader.head(img_path, headers=hdr).status_code == 404, inactive_md
+
+    # Valid site-local Markdown image forms MUST grant token access (GET and HEAD).
+    for active_md in (
+        f'![Fig]({img_path} "caption")',
+        f'![[A]]({img_path})',
+        f'![Fig](<{img_path}>)',
+        f'![Fig](< {img_path} >)',
+        f'![Fig](&#000000047;api/family-note/images/{key})',
+        f'![Fig](<&#x00000002f;api/family-note/images/{key}>)',
+        f'[![Fig]({img_path})](https://example.test)',
+        f'![Fig][ref]\n\n[ref]: {img_path}',
+        # Round 2 F2: blockquote reference definitions (single and multi-line) and after other defs.
+        f'> ![Fig][a]\n>\n> [a]: {img_path}',
+        f'> ![Fig][a]\n>\n> [a]:\n>   {img_path}',
+        f'![Fig][a]\n\n[other]: https://example.com\n[a]: {img_path}',
+        f'![Fig][a]\n\n[a]:\n  {img_path}',
+        # Round 3 F2, F4, F6: multiline ref-def title, cross-paragraph backtick, blank-line math, rejected scheme, ATX heading.
+        f'[r]: {img_path} "intro\nmore\nend"\n\n![Fig][r]',
+        f'`open\n\n![Fig]({img_path})\n\nclose`',
+        f'$$\nx\n\n![Fig]({img_path})\n$$',
+        f'[a](javascript:x "![Fig]({img_path})")',
+        f'# Results\n[a]: {img_path}\n\n![Fig][a]',
+        f'---\n[a]: {img_path}\n\n![Fig][a]',
+        f'![Fig](&#47;api&#47;family-note&#47;images&#47;{key})',
+        f'![Fig](\\/api\\/family-note\\/images\\/{key})',
+        # Round 4 F1-F2: reverse cases (Unicode digit before $ does NOT block math, U+FEFF normalizes as ref space).
+        f'H\u2082$x$![Fig](&#47;api&#47;family-note&#47;images&#47;{key})$y$',
+        f'2$![Fig]({img_path})$',
+        f'![Fig][fig]\n\n[fig\uFEFF]: {img_path}',
+        f'![Fig][a b]\n\n[a\uFEFFb]: {img_path}',
+        f'[\uFEFF]: https://example.org/a.png "x\n![Fig]({img_path})\ny"',
+        # Round 5 F1-F2: U+FEFF trimmed from URLs (literal & entity) and U+FEFF before leading table pipe.
+        f'![Fig](&#xFEFF;&#47;api&#47;family-note&#47;images&#47;{key})',
+        f'![Fig](\ufeff{img_path}\ufeff)',
+        f'| a | b |\n| --- | --- |\n\ufeff| data | ![Fig]({img_path}) |',
+    ):
+        updated = client.put(note_url, headers={'If-Match': etag}, json={'content': active_md})
+        assert updated.status_code == 200, active_md
+        etag = updated.headers['ETag']
+        for hdr in (read_headers, writer_headers):
+            assert reader.get(img_path, headers=hdr).status_code == 200, active_md
+            assert reader.head(img_path, headers=hdr).status_code == 200, active_md

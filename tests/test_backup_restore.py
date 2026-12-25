@@ -471,3 +471,103 @@ def test_incremental_restores_parent_and_shared_journal(backup_store, client):
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute('SELECT id, parent_compound FROM samples ORDER BY id').fetchall() == [('A', 'P'), ('B', 'Q')]
         assert conn.execute('SELECT content FROM family_versions ORDER BY id').fetchall() == [('Initial',), ('[[A]] and [[B]]',)]
+
+
+def test_pending_and_confirmed_external_proposal_images_survive_backup_restore(backup_store, app, client, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S1', 'family': 'FeSe'})
+    version = app.test_client().get('/api/families/FeSe', headers=writer).json['version']
+    buf = BytesIO()
+    Image.new('RGB', (20, 14), 'purple').save(buf, 'PNG')
+    payload = json.dumps({'family_note': {
+        'family': 'FeSe', 'version': version, 'operation': 'create', 'new_text': '![相图](upload://fig1)',
+    }})
+    queued = app.test_client().post('/api/proposals', headers=writer,
+                                    data={'payload': payload, 'fig1': (BytesIO(buf.getvalue()), 'fig1.png')})
+    assert queued.status_code == 202
+    img_id = queued.json['images'][0]['id']
+    pending_bytes = client.get('/api/chat/proposal-images/' + img_id).data
+    token = client.get('/api/chat/conversations/' + queued.json['conversation_id']).json['messages'][-1]['proposal']['token']
+
+    backup.run_full_backup()
+    pending_delta = Path(backup.run_backup())
+    pending_db = backup_store / 'pending-restored.db'
+    backup.restore_backup(pending_delta.name, backup_store / 'pending-files', pending_db)
+    assert len(rows(pending_db, 'proposal_images')) == 1
+
+    confirmed = client.post('/api/chat/confirm', json={'token': token})
+    assert confirmed.status_code == 200
+    saved_delta = Path(backup.run_backup())
+    saved_db = backup_store / 'saved-restored.db'
+    backup.restore_backup(saved_delta.name, backup_store / 'saved-files', saved_db)
+    monkeypatch.setattr(test_config, 'DATABASE_PATH', str(saved_db))
+    assert rows(saved_db, 'proposal_images') == []
+    assert client.get('/api/family-note/images/' + img_id).data == pending_bytes
+
+
+def test_scheduler_and_backups_purge_expired_proposal_images_without_restart(backup_store, app, client, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S1', 'family': 'FeSe'})
+    version = app.test_client().get('/api/families/FeSe', headers=writer).json['version']
+    buf = BytesIO()
+    Image.new('RGB', (20, 14), 'orange').save(buf, 'PNG')
+    payload = json.dumps({'family_note': {
+        'family': 'FeSe', 'version': version, 'operation': 'create', 'new_text': '![相图](upload://fig1)',
+    }})
+    queued = app.test_client().post('/api/proposals', headers=writer,
+                                    data={'payload': payload, 'fig1': (BytesIO(buf.getvalue()), 'fig1.png')})
+    assert queued.status_code == 202
+    inbox = client.get('/api/chat/conversations/' + queued.json['conversation_id']).json
+    expiry = inbox['messages'][-1]['proposal_expires']
+    assert len(rows(test_config.DATABASE_PATH, 'proposal_images')) == 1
+
+    # Even before periodic live cleanup runs, full & incremental backups exclude expired proposal_images.
+    monkeypatch.setattr(backup.time, 'time', lambda: expiry + 1)
+    full_zip = Path(backup.run_full_backup())
+    delta = Path(backup.run_backup())
+    restored_db = backup_store / 'no-expired.db'
+    backup.restore_backup(delta.name, backup_store / 'no-expired-files', restored_db)
+    assert full_zip.exists() and rows(restored_db, 'proposal_images') == []
+    assert len(rows(test_config.DATABASE_PATH, 'proposal_images')) == 1
+
+    # Idle long-running scheduler sweeps live expired proposal_images on its cleanup tick
+    # without running backups, receiving new proposals, or restarting the service.
+    stop = threading.Event()
+    real_purge = backup.purge_expired_proposal_images
+    backup_calls = []
+    purged_counts = []
+    stage = [0]
+
+    def tracked_purge(*args, **kwargs):
+        # Skip initial startup-backup purge so the dedicated next_cleanup tick handles the expired row.
+        if stage[0] == 0:
+            return 0
+        count = real_purge(*args, **kwargs)
+        purged_counts.append(count)
+        stop.set()
+        return count
+
+    def record_backup(kind):
+        backup_calls.append(kind)
+        if kind == 'incremental':
+            stage[0] = 1
+
+    monkeypatch.setattr(backup, '_stop_event', stop)
+    monkeypatch.setattr(backup, 'PROPOSAL_CLEANUP_INTERVAL_SECONDS', 0.01)
+    monkeypatch.setattr(backup, 'run_full_backup', lambda: record_backup('full'))
+    monkeypatch.setattr(backup, 'run_backup', lambda: record_backup('incremental'))
+    monkeypatch.setattr(backup, 'purge_expired_proposal_images', tracked_purge)
+    monkeypatch.setattr(test_config, 'FULL_BACKUP_INTERVAL_HOURS', 24)
+    monkeypatch.setattr(test_config, 'BACKUP_INTERVAL_HOURS', 24)
+    backup._scheduler_loop()
+    assert backup_calls == ['full', 'incremental']
+    assert purged_counts == [1]
+    assert rows(test_config.DATABASE_PATH, 'proposal_images') == []

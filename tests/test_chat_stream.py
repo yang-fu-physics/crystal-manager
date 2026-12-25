@@ -45,12 +45,16 @@ def model_streams(monkeypatch, *streams):
 
 
 def start_reply(client):
-    conversation = client.post('/api/chat/conversations').get_json()
+    created = client.post('/api/chat/conversations')
+    assert created.status_code == 201
+    assert float(created.headers['X-Server-Epoch']) > 0
+    conversation = created.get_json()
     response = client.post('/api/chat', json={
         'conversation_id': conversation['id'], 'revision': 0, 'message': '请检查样品',
     }, headers={'Accept': 'application/x-ndjson'}, buffered=False)
     assert response.status_code == 200
     assert response.mimetype == 'application/x-ndjson'
+    assert float(response.headers['X-Server-Epoch']) > 0
     return conversation['id'], response
 
 
@@ -66,6 +70,7 @@ def test_stream_sends_text_before_committing_history(client, monkeypatch):
         rest = [json.loads(event) for event in events]
     assert rest[0] == {'type': 'delta', 'text': '结果'}
     assert rest[-1]['type'] == 'complete'
+    assert rest[-1]['server_now'] > 0
     assert rest[-1]['conversation']['messages'][-1]['content'] == '## 样品结果'
     assert requests[0]['stream'] is True
     assert upstream.closed
