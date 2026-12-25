@@ -353,6 +353,10 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         # Round 6 F1: backslash before space in link/reference destination ends destination cleanly before title in JS.
         f'[a](https://example.test\\ "![Fig]({img_path})")',
         f'[r]: https://example.test\\ "![Fig]({img_path})"\n\n[a][r]',
+        # Round 7 F1: >8-digit zero-padded decimal/hex numeric entities decoded by browser markdown-it fallback.
+        f'[a](https&#000000058;//example.org "![Fig]({img_path})")',
+        f'[a](<https&#x00000003a;//example.org> "![Fig]({img_path})")',
+        f'![Fig](&#000000001;{img_path})',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
         assert updated.status_code == 200, inactive_md
@@ -368,6 +372,8 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'![[A]]({img_path})',
         f'![Fig](<{img_path}>)',
         f'![Fig](< {img_path} >)',
+        f'![Fig](&#000000047;api/family-note/images/{key})',
+        f'![Fig](<&#x00000002f;api/family-note/images/{key}>)',
         f'[![Fig]({img_path})](https://example.test)',
         f'![Fig][ref]\n\n[ref]: {img_path}',
         # Round 2 F2: blockquote reference definitions (single and multi-line) and after other defs.

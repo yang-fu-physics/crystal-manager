@@ -1,4 +1,5 @@
 """Append-only family journals. The latest snapshot is also the current document."""
+from collections import Counter
 from contextlib import closing
 import hashlib
 import re
@@ -9,8 +10,9 @@ from io import BytesIO
 from PIL import Image, ImageOps
 from difflib import unified_diff
 from markdown_it import MarkdownIt
+from markdown_it.common.entities import entities as _MD_ENTITIES
 from markdown_it.common.normalize_url import normalizeLink as _upstream_normalize_link
-from markdown_it.common.utils import MD_TRIM_CHARS, charCodeAt, charStrAt, isStrSpace, isWhiteSpace, unescapeAll
+from markdown_it.common.utils import MD_TRIM_CHARS, charCodeAt, charStrAt, isStrSpace, isValidEntityCode, isWhiteSpace
 from markdown_it.helpers.parse_link_destination import _Result as _LinkDestResult
 from markdown_it.rules_block.reference import MAX_LABEL_LENGTH, getNextLine, reference as _upstream_reference
 from markdown_it.rules_block.table import (
@@ -111,6 +113,50 @@ def _cached_parse_link_label(state, start, disableNested=False):
 _JS_TRIM_CHARS = MD_TRIM_CHARS + '\ufeff'
 _JS_TRIM_RE = re.compile('[' + re.escape(_JS_TRIM_CHARS) + ']+')
 _PY_ONLY_STRIP = frozenset('\x1c\x1d\x1e\x1f\x85')
+_JS_UNESCAPE_ALL_RE = re.compile(
+    r'\\([!"#$%&\'()*+,\-./:;<=>?@\[\\\]^_`{|}~])|&([a-z#][a-z0-9]{1,31});',
+    re.IGNORECASE,
+)
+_JS_DIGITAL_ENTITY_8_RE = re.compile(r'^#(?:x[a-f0-9]{1,8}|[0-9]{1,8})$', re.IGNORECASE)
+_JS_DIGITAL_ENTITY_LONG_RE = re.compile(r'^#(?:x[a-f0-9]{9,30}|[0-9]{9,31})$', re.IGNORECASE)
+_JS_ENTITY_C1_MAP = (
+    8364, 0, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 0, 381, 0,
+    0, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 0, 382, 376,
+)
+
+
+def _js_decode_long_codepoint(code):
+    if code == 0 or 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
+        return '\ufffd'
+    if 128 <= code <= 159:
+        mapped = _JS_ENTITY_C1_MAP[code - 128]
+        if mapped:
+            return chr(mapped)
+    return chr(code)
+
+
+def _js_unescape_all(text):
+    """Port of bundled markdown-it.umd.min.js unescapeAll (including >8-digit padded entity fallback)."""
+    if '\\' not in text and '&' not in text:
+        return text
+
+    def _replace(match):
+        escaped = match.group(1)
+        if escaped is not None:
+            return escaped
+        body = match.group(2)
+        full = match.group(0)
+        if body[0] == '#':
+            if _JS_DIGITAL_ENTITY_8_RE.fullmatch(body):
+                code = int(body[2:], 16) if body[1] in ('x', 'X') else int(body[1:], 10)
+                return chr(code) if isValidEntityCode(code) else full
+            if _JS_DIGITAL_ENTITY_LONG_RE.fullmatch(body):
+                code = int(body[2:], 16) if body[1] in ('x', 'X') else int(body[1:], 10)
+                return _js_decode_long_codepoint(code)
+            return full
+        return _MD_ENTITIES.get(body, full)
+
+    return _JS_UNESCAPE_ALL_RE.sub(_replace, text)
 
 
 def _js_trim(text):
@@ -469,7 +515,7 @@ def _js_parse_link_destination(string, pos, maximum):
                 return result
             if code == 0x3E:
                 result.pos = pos + 1
-                result.str = unescapeAll(string[start + 1:pos])
+                result.str = _js_unescape_all(string[start + 1:pos])
                 result.ok = True
                 return result
             if code == 0x5C and pos + 1 < maximum:
@@ -501,7 +547,7 @@ def _js_parse_link_destination(string, pos, maximum):
 
     if start == pos or level != 0:
         return result
-    result.str = unescapeAll(string[start:pos])
+    result.str = _js_unescape_all(string[start:pos])
     result.pos = pos
     result.ok = True
     return result
@@ -549,14 +595,19 @@ def _image_srcs(md, content):
     return srcs
 
 
-def active_image_refs(content):
-    """Return 32-hex IDs referenced as active site-local Markdown images in content."""
-    ids = set()
+def active_image_counts(content):
+    """Return Counter of 32-hex IDs referenced as active site-local Markdown images in content."""
+    counts = Counter()
     for src in _image_srcs(_JOURNAL_MD, content):
         match = EXACT_IMAGE_PATH.fullmatch(src)
         if match:
-            ids.add(match.group(1))
-    return ids
+            counts[match.group(1)] += 1
+    return counts
+
+
+def active_image_refs(content):
+    """Return 32-hex IDs referenced as active site-local Markdown images in content."""
+    return set(active_image_counts(content))
 
 
 def active_upload_keys(content):
@@ -609,7 +660,7 @@ def _upload_image_spans_with_srcs(content):
     if not occurrences:
         raise BadRequest('图片占位符必须使用字面 upload://<key> 语法，不支持转义或 HTML 实体编码')
 
-    unescaped_content = unescapeAll(content)
+    unescaped_content = _js_unescape_all(content)
     nonce = secrets.token_hex(4)
     while nonce in content or nonce in unescaped_content:
         nonce = secrets.token_hex(4)
@@ -723,6 +774,7 @@ def stage_proposal_images(files, new_text, family):
         )
     staged = []
     mapping = {}
+    upload_counts = Counter(src[len('upload://'):] for src in orig_srcs if src.startswith('upload://'))
     for key, file in ordered:
         mime, data = decode_image(file)
         image_id = uuid.uuid4().hex
@@ -735,6 +787,7 @@ def stage_proposal_images(files, new_text, family):
             'mime': mime,
             'data': data,
             'size': len(data),
+            'count': upload_counts[key],
         })
     pieces = []
     cursor = 0
@@ -789,6 +842,10 @@ def image(image_id):
 def validate(content):
     if not isinstance(content, str) or len(content) > LIMIT:
         raise BadRequest('研究记录必须是最多 100,000 字符的文本')
+    try:
+        content.encode('utf-8')
+    except UnicodeEncodeError as exc:
+        raise BadRequest('研究记录包含无效的 Unicode 字符') from exc
 
 
 def get(conn, name):

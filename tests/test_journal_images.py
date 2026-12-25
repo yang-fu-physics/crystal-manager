@@ -327,7 +327,7 @@ def test_external_proposal_image_validation_merge_and_conflict(app, client, monk
         'payload': json.dumps({'operations': [{'operation': 'create', 'sample_id': 'X', 'changes': {}}]}),
         'f1': (BytesIO(png), 'a.png'),
     }).status_code == 400
-    # Missing payload / extra form field / invalid JSON / huge int / 0 files (multipart) / 9 files.
+    # Missing payload / extra form field / invalid JSON / huge int / deep nesting / unpaired surrogate / 0 or 9 files.
     assert submit({'f1': (BytesIO(png), 'a.png')}).status_code == 400
     assert submit({'payload': '{}', 'extra': '1', 'f1': (BytesIO(png), 'a.png')}).status_code == 400
     assert submit({'payload': '{bad', 'f1': (BytesIO(png), 'a.png')}).status_code == 400
@@ -335,6 +335,26 @@ def test_external_proposal_image_validation_merge_and_conflict(app, client, monk
         'payload': '{"family_note": {"family": "A", "version": ' + ('9' * 4500) + '}}',
         'f1': (BytesIO(png), 'a.png'),
     }).status_code == 400
+    assert submit({
+        'payload': '{"family_note": ' + ('[' * 6000) + (']' * 6000) + '}',
+        'f1': (BytesIO(png), 'a.png'),
+    }).status_code == 400
+    assert app.test_client().post(
+        '/api/proposals', headers=writer,
+        data=('{"family_note": ' + ('[' * 6000) + (']' * 6000) + '}').encode('utf-8'),
+        content_type='application/json',
+    ).status_code == 400
+    # Round 7 F4: unpaired Unicode surrogate rejected with 400 before image decoding or signing.
+    assert submit({
+        'payload': '{"family_note": {"family": "A", "version": "' + ver_a + '", "operation": "append", "new_text": "![ok](upload://f1)\\ud800"}}',
+        'f1': (BytesIO(png), 'a.png'),
+    }).status_code == 400
+    assert app.test_client().post(
+        '/api/proposals', headers=writer,
+        data=('{"family_note": {"family": "A", "version": "' + ver_a + '", "operation": "append", "new_text": "bad\\ud800"}}').encode('utf-8'),
+        content_type='application/json',
+    ).status_code == 400
+    assert write(client, 'A', 'bad\ud800').status_code == 400
     assert submit({'payload': json.dumps({'family_note': {
         'family': 'A', 'version': ver_a, 'operation': 'append', 'new_text': 'text',
     }})}, content_type='multipart/form-data').status_code == 400
@@ -531,7 +551,7 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     ver_b = client.get('/api/families/B').json['version']
     png = _make_image_bytes('PNG')
 
-    # Round 3 F5, Round 4 F1-F2 & Round 5 F1-F2: disguised cross-family paths rejected everywhere.
+    # Round 3 F5, Round 4-7: disguised cross-family paths (including >8-digit padded numeric entities) rejected everywhere.
     enc_key = f'&#47;api&#47;family-note&#47;images&#47;{KEY}'
     for disguised in (
         f'![x](\\/api\\/family-note\\/images\\/{KEY})',
@@ -542,6 +562,8 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         f'[\uFEFF]: https://example.org/a.png "x\n![x]({enc_key})\ny"',
         f'![x](&#xFEFF;{enc_key})',
         f'| a | b |\n| --- | --- |\n\ufeff| data | ![x]({enc_key}) |',
+        f'![x](&#000000047;api/family-note/images/{KEY})',
+        f'![x](<&#x00000002f;api/family-note/images/{KEY}>)',
     ):
         assert write(client, 'B', disguised).status_code == 400, disguised
         assert app.test_client().post('/api/proposals', headers=writer, json={
@@ -570,6 +592,8 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         '![Fig](&#xFEFF;upload://a)',
         '[a](https://example.test\\ "![Fig](upload://a)")',
         '[r]: https://example.test\\ "![Fig](upload://a)"\n\n[a][r]',
+        '[a](https&#000000058;//example.org "![Fig](upload://a)")',
+        '[a](<https&#x00000003a;//example.org> "![Fig](upload://a)")',
         '![Fig](upload:&#47;&#47;a)',
         '![Fig](upload:\\/\\/a)',
         '![Fig](upload://a&#49;)',
@@ -628,6 +652,28 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
             assert 'https://example.test/?ref=upload://a&#49;' in confirmed.json['note']['content']
         assert app.test_client().get(img_url, headers=writer).status_code == 200
         assert app.test_client().head(img_url, headers=writer).status_code == 200
+
+    # Round 7 F2: shadowed reference label in append or replace must be rejected even if another copy succeeds.
+    ver_a = client.get('/api/families/A').json['version']
+    assert write(client, 'A', f'[ref]: {PATH}\n\n![old][ref]\n\nMARKER').status_code == 200
+    ver_a = client.get('/api/families/A').json['version']
+    for op_body in (
+        {
+            'family': 'A', 'version': ver_a, 'operation': 'append',
+            'new_text': '![overview](upload://a)\n\n![new][ref]\n\n[ref]: upload://a',
+        },
+        {
+            'family': 'A', 'version': ver_a, 'operation': 'replace',
+            'old_text': 'MARKER',
+            'new_text': '![overview](upload://a)\n\n![new][ref]\n\n[ref]: upload://a',
+        },
+    ):
+        shadowed = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': op_body}),
+            'a': (BytesIO(png), 'shadow.png'),
+        })
+        assert shadowed.status_code == 400, op_body
+    assert _proposal_image_count() == 0
 
 
 def test_markdown_image_parser_matches_browser_bundle():
@@ -729,6 +775,12 @@ def test_markdown_image_parser_matches_browser_bundle():
         f'[a](https://example.test\\ "![fig]({p1})")',
         f'[r]: https://example.test\\ "![fig]({p1})"\n\n[a][r]',
         f'![fig](< {p1} >)',
+        # Round 7 F1 parity cases (>8-digit padded decimal/hex numeric entities, control char entities).
+        f'[a](https&#000000058;//example.org "![fig]({p1})")',
+        f'[a](<https&#x00000003a;//example.org> "![fig]({p1})")',
+        f'![fig](&#000000047;api/family-note/images/{id1})',
+        f'![fig](<&#x00000002f;api/family-note/images/{id1}>)',
+        f'![fig](&#000000001;{p1})',
     ]
 
     js_script = r"""

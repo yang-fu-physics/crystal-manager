@@ -558,6 +558,24 @@ def _sync_todo(result, before):
             result['id'], end, models, result['target_product'])
 
 
+def _ensure_valid_utf8(value):
+    """Reject unpaired Unicode surrogates anywhere in a decoded JSON payload."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            try:
+                item.encode('utf-8')
+            except UnicodeEncodeError as exc:
+                raise BadRequest('请求包含无效的 Unicode 字符') from exc
+        elif isinstance(item, dict):
+            for k, v in item.items():
+                stack.append(k)
+                stack.append(v)
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
 @app.post('/api/proposals')
 def external_proposals():
     """Queue external changes for a signed-in operator. Never return action tokens."""
@@ -570,10 +588,14 @@ def external_proposals():
             raise BadRequest('payload 文本过长')
         try:
             data = json.loads(raw_payload)
-        except (json.JSONDecodeError, ValueError) as exc:
+        except (json.JSONDecodeError, ValueError, RecursionError) as exc:
             raise BadRequest('payload 必须是有效的 JSON 对象') from exc
     else:
-        data = request.get_json()
+        try:
+            data = request.get_json()
+        except RecursionError as exc:
+            raise BadRequest('请求 JSON 嵌套层级过深') from exc
+    _ensure_valid_utf8(data)
     if not isinstance(data, dict):
         raise BadRequest('请提供样品或研究记录方案')
     conversation_id = chat_history.REVIEW_ID

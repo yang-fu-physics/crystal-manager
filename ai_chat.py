@@ -329,9 +329,12 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
         raise BadRequest('无效的研究记录操作')
     family_notes.validate(after)
     staged_ids = [image['id'] for image in staged_images]
-    active_after = family_notes.active_image_refs(after)
-    if staged_ids and not set(staged_ids).issubset(active_after):
-        raise BadRequest('上传的图片必须在最终正文中以有效的 Markdown 插图语法引用')
+    after_counts = family_notes.active_image_counts(after)
+    active_after = set(after_counts)
+    if staged_images:
+        for image in staged_images:
+            if after_counts.get(image['id'], 0) != image.get('count', 1):
+                raise BadRequest('上传的图片在最终正文中引用无效或与已有引用标签冲突，请检查插图语法并避免复用已有引用名')
     after_uploads = set(family_notes.active_upload_keys(after))
     if after_uploads:
         before_uploads = set(family_notes.active_upload_keys(before)) if before else set()
