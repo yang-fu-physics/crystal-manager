@@ -17,7 +17,6 @@ from markdown_it.helpers.parse_link_destination import _Result as _LinkDestResul
 from markdown_it.rules_block.reference import MAX_LABEL_LENGTH, getNextLine, reference as _upstream_reference
 from markdown_it.rules_block.table import (
     MAX_AUTOCOMPLETED_CELLS as _TABLE_MAX_AUTOCOMPLETED_CELLS,
-    escapedSplit as _table_escaped_split,
     getLine as _table_get_line,
     headerLineRe as _TABLE_HEADER_LINE_RE,
 )
@@ -182,8 +181,59 @@ def _js_normalize_link(url):
     return _upstream_normalize_link(trimmed)
 
 
+def _js_trim_with_span(text):
+    left = 0
+    right = len(text)
+    while left < right and text[left] in _JS_TRIM_CHARS:
+        left += 1
+    while right > left and text[right - 1] in _JS_TRIM_CHARS:
+        right -= 1
+    return text[left:right], left
+
+
+def _table_split_with_cols(trimmed_line, col_base):
+    """Exact equivalent of markdown-it escapedSplit returning [(cell_text, [col_offset, ...]), ...]."""
+    cells = []
+    pos = 0
+    length = len(trimmed_line)
+    is_escaped = False
+    last_pos = 0
+    cur_text = []
+    cur_cols = []
+    while pos < length:
+        ch = trimmed_line[pos]
+        if ch == '|':
+            if not is_escaped:
+                cur_text.append(trimmed_line[last_pos:pos])
+                cur_cols.extend(range(col_base + last_pos, col_base + pos))
+                cells.append((''.join(cur_text), cur_cols))
+                cur_text = []
+                cur_cols = []
+                last_pos = pos + 1
+            else:
+                cur_text.append(trimmed_line[last_pos:pos - 1])
+                cur_cols.extend(range(col_base + last_pos, col_base + pos - 1))
+                last_pos = pos
+        is_escaped = (ch == '\\')
+        pos += 1
+    cur_text.append(trimmed_line[last_pos:])
+    cur_cols.extend(range(col_base + last_pos, col_base + length))
+    cells.append((''.join(cur_text), cur_cols))
+    return cells
+
+
+def _js_trim_cell_with_cols(cell_text, cell_cols):
+    left = 0
+    right = len(cell_text)
+    while left < right and cell_text[left] in _JS_TRIM_CHARS:
+        left += 1
+    while right > left and cell_text[right - 1] in _JS_TRIM_CHARS:
+        right -= 1
+    return cell_text[left:right], cell_cols[left:right]
+
+
 def _js_table_rule(state, startLine, endLine, silent):
-    """Port of markdown-it-py table rule using JS String.prototype.trim() (including U+FEFF)."""
+    """Port of markdown-it-py table rule using JS String.prototype.trim() and recording exact column maps."""
     tbody_lines = None
     if startLine + 2 > endLine:
         return False
@@ -232,17 +282,18 @@ def _js_table_rule(state, startLine, endLine, silent):
         else:
             aligns.append('')
 
-    line_text = _js_trim(_table_get_line(state, startLine))
+    raw_header = _table_get_line(state, startLine)
+    line_text, header_trim_left = _js_trim_with_span(raw_header)
     if '|' not in line_text:
         return False
     if state.is_code_block(startLine):
         return False
-    columns = _table_escaped_split(line_text)
-    if columns and columns[0] == '':
-        columns.pop(0)
-    if columns and columns[-1] == '':
-        columns.pop()
-    column_count = len(columns)
+    header_cells = _table_split_with_cols(line_text, state.tShift[startLine] + header_trim_left)
+    if header_cells and header_cells[0][0] == '':
+        header_cells.pop(0)
+    if header_cells and header_cells[-1][0] == '':
+        header_cells.pop()
+    column_count = len(header_cells)
     if column_count == 0 or column_count != len(aligns):
         return False
     if silent:
@@ -258,13 +309,15 @@ def _js_table_rule(state, startLine, endLine, silent):
     token.map = [startLine, startLine + 1]
     token = state.push('tr_open', 'tr', 1)
     token.map = [startLine, startLine + 1]
-    for i, col in enumerate(columns):
+    for i, (col_text, col_map) in enumerate(header_cells):
         token = state.push('th_open', 'th', 1)
         if aligns[i]:
             token.attrs = {'style': 'text-align:' + aligns[i]}
         token = state.push('inline', '', 0)
         token.map = [startLine, startLine + 1]
-        token.content = _js_trim(col)
+        trimmed_text, trimmed_cols = _js_trim_cell_with_cols(col_text, col_map)
+        token.content = trimmed_text
+        token.meta['cell_cols'] = trimmed_cols
         token.children = []
         state.push('th_close', 'th', -1)
     state.push('tr_close', 'tr', -1)
@@ -277,17 +330,18 @@ def _js_table_rule(state, startLine, endLine, silent):
             break
         if any(rule(state, next_line, endLine, True) for rule in terminator_rules):
             break
-        line_text = _js_trim(_table_get_line(state, next_line))
+        raw_row = _table_get_line(state, next_line)
+        line_text, row_trim_left = _js_trim_with_span(raw_row)
         if not line_text:
             break
         if state.is_code_block(next_line):
             break
-        columns = _table_escaped_split(line_text)
-        if columns and columns[0] == '':
-            columns.pop(0)
-        if columns and columns[-1] == '':
-            columns.pop()
-        autocompleted_cells += column_count - len(columns)
+        row_cells = _table_split_with_cols(line_text, state.tShift[next_line] + row_trim_left)
+        if row_cells and row_cells[0][0] == '':
+            row_cells.pop(0)
+        if row_cells and row_cells[-1][0] == '':
+            row_cells.pop()
+        autocompleted_cells += column_count - len(row_cells)
         if autocompleted_cells > _TABLE_MAX_AUTOCOMPLETED_CELLS:
             break
         if next_line == startLine + 2:
@@ -301,7 +355,12 @@ def _js_table_rule(state, startLine, endLine, silent):
                 token.attrs = {'style': 'text-align:' + aligns[i]}
             token = state.push('inline', '', 0)
             token.map = [next_line, next_line + 1]
-            token.content = _js_trim(columns[i]) if i < len(columns) and columns[i] else ''
+            if i < len(row_cells) and row_cells[i][0]:
+                trimmed_text, trimmed_cols = _js_trim_cell_with_cols(*row_cells[i])
+                token.content = trimmed_text
+                token.meta['cell_cols'] = trimmed_cols
+            else:
+                token.content = ''
             token.children = []
             state.push('td_close', 'td', -1)
         state.push('tr_close', 'tr', -1)
@@ -640,10 +699,15 @@ def _image_occurrences(md, content):
 
         if bounds is None:
             bounds = _line_bounds(content)
+        cell_cols = token.meta.get('cell_cols')
         last_adv = None
         for child in images:
             src = child.attrGet('src')
             i_start, i_end = child.meta.get('inline_span', (0, 0))
+            if cell_cols is not None and token_map and 0 <= token_map[0] < len(bounds) and 0 <= i_start < len(cell_cols):
+                doc_offset = bounds[token_map[0]][0] + cell_cols[i_start]
+                results.append((doc_offset, src))
+                continue
             if token_map:
                 rel_line = inline_text.count('\n', 0, i_start)
                 doc_line = token_map[0] + rel_line

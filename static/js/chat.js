@@ -111,6 +111,7 @@ let chatPendingImages = [];
 const chatExpiryTimers = new Map();
 let chatClockOffsetSec = 0;
 let chatClockSynced = false;
+let chatPendingCountEpoch = 0;
 const rememberedChatWidth = localStorage.getItem('crystal-chat-width');
 let chatWidth = rememberedChatWidth === null ? 360 : Number(rememberedChatWidth);
 if (!Number.isFinite(chatWidth)) chatWidth = 360;
@@ -367,6 +368,9 @@ function setChatConversation(conversation, render = true) {
     if (render && typeof conversation.server_now === 'number') {
         syncChatClockEpoch(conversation.server_now);
     }
+    if (conversation.external_review && typeof conversation.pending_count === 'number') {
+        chatPendingCountEpoch = currentChatEpochSec();
+    }
     chatConversation = conversation;
     const {messages, ...summary} = conversation;
     chatConversationList = [summary, ...chatConversationList.filter(item => item.id !== conversation.id)]
@@ -530,7 +534,8 @@ function scheduleChatProposalExpiry(message) {
         }
         message.can_confirm = false;
         if (chatConversation.external_review && typeof chatConversation.pending_count === 'number'
-                && chatConversation.pending_count > 0) {
+                && chatConversation.pending_count > 0
+                && message.proposal_expires > chatPendingCountEpoch) {
             chatConversation.pending_count--;
             const summary = chatConversationList.find(item => item.id === chatConversation.id);
             if (summary && summary.pending_count > 0) summary.pending_count--;

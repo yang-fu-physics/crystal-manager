@@ -819,6 +819,38 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     })
     assert tbl_res.status_code == 202
 
+    # Round 10 F1: escaped pipe `\|` in table cell preserves exact offsets for duplicate images, swaps, and JSON activation.
+    assert write(client, 'A', '| col |\n| --- |\n| x\\|y SLOT |').status_code == 200
+    ver_ep = client.get('/api/families/A').json['version']
+    ep_dup = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': json.dumps({'family_note': {
+            'family': 'A', 'version': ver_ep, 'operation': 'replace',
+            'old_text': 'SLOT', 'new_text': '![x](upload://a) ![x](upload://a)',
+        }}),
+        'a': (BytesIO(png), 'ep_dup.png'),
+    })
+    assert ep_dup.status_code == 202
+
+    # Backtick swap inside table cell with escaped pipe `\|` must still be rejected.
+    assert write(client, 'A', '| col |\n| --- |\n| x\\|y `SLOT |').status_code == 200
+    ver_ep_swap = client.get('/api/families/A').json['version']
+    ep_swap = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': json.dumps({'family_note': {
+            'family': 'A', 'version': ver_ep_swap, 'operation': 'replace',
+            'old_text': 'SLOT', 'new_text': '![same][r]` ![same][r]`\n\n[r]: upload://a',
+        }}),
+        'a': (BytesIO(png), 'ep_swap.png'),
+    })
+    assert ep_swap.status_code == 400
+
+    # Activating a second duplicate upload:// in a table cell with escaped pipe `\|` in JSON mode must be rejected.
+    assert write(client, 'A', '| col |\n| --- |\n| x\\|y ![x](upload://a) `![x](upload://a)` |').status_code == 200
+    ver_ep_json = client.get('/api/families/A').json['version']
+    assert app.test_client().post('/api/proposals', headers=writer, json={
+        'family_note': {'family': 'A', 'version': ver_ep_json, 'operation': 'replace',
+                        'old_text': '`![x](upload://a)`', 'new_text': '![x](upload://a)'},
+    }).status_code == 400
+
     # Round 8 F4: multipart image list is ordered by first appearance in new_text regardless of upload part order.
     assert write(client, 'A', 'base').status_code == 200
     ver_ord = client.get('/api/families/A').json['version']
@@ -832,7 +864,7 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     })
     assert ord_res.status_code == 202
     assert [img['key'] for img in ord_res.json['images']] == ['first_fig', 'second_fig']
-    assert _proposal_image_count() == 3
+    assert _proposal_image_count() == 4
 
 
 def test_markdown_image_parser_matches_browser_bundle():

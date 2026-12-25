@@ -887,6 +887,12 @@ def chat_proposal_image(image_id):
     return Response(image['data'], mimetype=image['mime'], headers=family_notes.IMAGE_RESPONSE_HEADERS)
 
 
+def _with_server_epoch(response):
+    response.headers['X-Server-Epoch'] = str(time.time())
+    response.cache_control.no_store = True
+    return response
+
+
 @app.route('/api/chat/cancel', methods=['POST'])
 def cancel_sample_chat():
     data = request.get_json(silent=True)
@@ -895,8 +901,8 @@ def cancel_sample_chat():
     message = chat_history.get_action(data.get('token'))
     version = chat_history.transition(message, 'pending', 'cancelled')
     if message['conversation_id'] == chat_history.REVIEW_ID:
-        return jsonify(conversation_version=version)
-    return jsonify(chat_history.get_conversation(message['conversation_id']))
+        return _with_server_epoch(jsonify(conversation_version=version))
+    return _with_server_epoch(jsonify(chat_history.get_conversation(message['conversation_id'])))
 
 
 @app.route('/api/chat/confirm', methods=['POST'])
@@ -938,7 +944,7 @@ def confirm_sample_chat():
                 family=note['family'], version=note['version'], before=current['id']))
             revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
             chat_history.cleanup_proposal_images(conn)
-            return jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision)
+            return _with_server_epoch(jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision))
         values = {'id': proposal['sample_id'], **proposal['changes']}
         creating = proposal['operation'] == 'create'
         if creating:
@@ -952,7 +958,7 @@ def confirm_sample_chat():
     result['conversation_id'] = conversation_id
     _sync_todo(result, current)
     chat_history.record_outcome(message, 'saved', result['todo_msg'])
-    return jsonify(result), 201 if creating else 200
+    return _with_server_epoch(jsonify(result)), 201 if creating else 200
 
 
 @app.route('/api/chat/undo', methods=['POST'])
@@ -974,7 +980,7 @@ def undo_sample_chat():
                 note = family_notes.save(conn, current, prior['content'] if prior else '', 'restore',
                                          prior['created_at'] if prior else '')
                 revision = chat_history.transition(message, 'undoing', 'undone', conn=conn)
-                return jsonify(note=note, conversation_id=conversation_id, conversation_version=revision)
+                return _with_server_epoch(jsonify(note=note, conversation_id=conversation_id, conversation_version=revision))
             sample_id = receipt['sample_id']
             if before is None:
                 models.delete_sample(sample_id, expected_sample=current, conn=conn)
@@ -990,7 +996,7 @@ def undo_sample_chat():
         _sync_todo(result, current)
     chat_history.record_outcome(message, 'undone', result['todo_msg'])
     result['conversation_id'] = conversation_id
-    return jsonify(result)
+    return _with_server_epoch(jsonify(result))
 
 
 @app.route('/api/samples/<sample_id>', methods=['DELETE'])

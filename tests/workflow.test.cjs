@@ -1497,3 +1497,81 @@ test('multi-image review card orders thumbnails by diff appearance and displays 
     assert.equal(thumbs[1].querySelector('span').textContent, 'second.png');
     assert.equal(thumbs[1].querySelector('.ai-proposal-image-id').textContent, idB);
 });
+
+test('delayed expiry timer does not double-decrement pending_count after server cancel refresh', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    let nowMs = 1_700_000_000_000;
+    const timers = new Map();
+    let nextId = 1;
+    w.Date.now = () => nowMs;
+    w.setTimeout = (fn, delay) => {
+        const id = nextId++;
+        timers.set(id, {fn, delay});
+        return id;
+    };
+    w.clearTimeout = id => { timers.delete(id); };
+
+    const t0 = nowMs / 1000;
+    const mkCard = (id, sampleId, expiresAt) => ({
+        id, role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+        proposal_expires: expiresAt,
+        proposal: {operation: 'create', sample_id: sampleId, token: 'tok-' + id, diff: [{field: 'family', before: null, after: 'FeSe'}]},
+    });
+    const reviewConv = {
+        id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-25T10:00:00',
+        external_review: true, pending_count: 3, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'S1, S2, S3', created_at: '2026-12-25T10:00:00', images: []},
+            mkCard('c1', 'S1', t0 + 60),
+            mkCard('c2', 'S2', t0 + 1800),
+            mkCard('c3', 'S3', t0 + 1800),
+        ],
+    };
+    w.fetch = async (url, options = {}) => {
+        const headers = new w.Headers({'X-Server-Epoch': String(nowMs / 1000)});
+        if (url === '/api/chat/conversations') {
+            return {ok: true, headers, json: async () => [
+                {id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-25T10:00:00', external_review: true, pending_count: 3},
+            ]};
+        }
+        if (url === '/api/chat/cancel' && options.method === 'POST') {
+            // At nowMs = t0 + 65, c1 is already expired and c2 is cancelled, so server reports pending_count = 1 (c3 only).
+            return {ok: true, headers, json: async () => ({conversation_version: {revision: 3, pending_count: 1}})};
+        }
+        return {ok: true, headers, json: async () => reviewConv};
+    };
+    w.localStorage.setItem('crystal-chat-conversation', reviewId);
+    w.eval("let currentLang = 'zh', isNewSample = false, currentSampleId = null, journal = {};\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await tick();
+
+    assert.equal(timers.size, 3);
+    const c1Timer = [...timers.entries()].find(([, entry]) => entry.delay === 60000);
+    assert.ok(c1Timer);
+
+    // Advance clock past c1 expiry (c1 timer still delayed), then cancel c2.
+    nowMs += 65_000;
+    const c2Buttons = [...el('[data-message-id="c2"]').querySelectorAll('.ai-chat-proposal-actions button')];
+    c2Buttons[1].click();
+    await tick();
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 1/);
+
+    // Now c1's delayed timer fires: c1 marks itself expired, but pending_count MUST remain 1 (not 0).
+    nowMs += 1_000;
+    timers.delete(c1Timer[0]);
+    c1Timer[1].fn();
+    assert.equal(el('[data-message-id="c1"] .ai-chat-primary').disabled, true);
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 1/);
+
+    // Finally c3 expires later: pending_count decrements cleanly from 1 to 0.
+    const c3Timer = [...timers.entries()][0];
+    assert.ok(c3Timer);
+    nowMs += 1_800_000;
+    timers.delete(c3Timer[0]);
+    c3Timer[1].fn();
+    assert.equal(el('[data-message-id="c3"] .ai-chat-primary').disabled, true);
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 0/);
+});
