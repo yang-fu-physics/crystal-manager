@@ -21,7 +21,7 @@ def review_summary(conn, now):
     count = conn.execute(
         "SELECT count(*) FROM chat_messages WHERE conversation_id=? AND state='pending' AND proposal_expires>?",
         (REVIEW_ID, now)).fetchone()[0]
-    return {'external_review': True, 'pending_count': count}
+    return {'external_review': True, 'pending_count': count, 'pending_count_at': now}
 
 
 def list_conversations():

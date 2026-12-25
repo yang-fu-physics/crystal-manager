@@ -369,7 +369,22 @@ function setChatConversation(conversation, render = true) {
         syncChatClockEpoch(conversation.server_now);
     }
     if (conversation.external_review && typeof conversation.pending_count === 'number') {
-        chatPendingCountEpoch = currentChatEpochSec();
+        chatPendingCountEpoch = typeof conversation.pending_count_at === 'number'
+            ? conversation.pending_count_at
+            : currentChatEpochSec();
+        if (!render && Array.isArray(conversation.messages)) {
+            const expiredSinceCount = conversation.messages.filter(item =>
+                item.state === 'pending' && !item.can_confirm
+                && typeof item.proposal_expires === 'number'
+                && item.proposal_expires > chatPendingCountEpoch
+            ).length;
+            if (expiredSinceCount > 0) {
+                conversation = {
+                    ...conversation,
+                    pending_count: Math.max(0, conversation.pending_count - expiredSinceCount),
+                };
+            }
+        }
     }
     chatConversation = conversation;
     const {messages, ...summary} = conversation;
@@ -448,15 +463,16 @@ function renderChatConversation() {
 }
 function updateChatProposal(message, state, data) {
     const version = data.conversation_version;
+    clearChatExpiryTimer(message.id);
+    Object.assign(message, {
+        state, can_confirm: false, can_undo: state === 'saved', outcome: data.todo_msg,
+    });
+    if (state === 'saved') message.undo_token = data.undo_token;
     // Claiming and completing this card each increments the revision once.
     // Leave our revision stale if another device changed the conversation too.
     if (chatConversation.external_review || version.revision === chatConversation.revision + 2) {
         setChatConversation({...chatConversation, ...version}, false);
     }
-    Object.assign(message, {
-        state, can_confirm: false, can_undo: state === 'saved', outcome: data.todo_msg,
-    });
-    if (state === 'saved') message.undo_token = data.undo_token;
     const scrollTop = chatMessages.scrollTop;
     chatMessages.querySelector(`[data-message-id="${message.id}"]`).replaceWith(chatProposalCard(message));
     chatMessages.scrollTop = scrollTop;
@@ -513,13 +529,27 @@ function chatProposalImages(message) {
     section.append(gallery);
     return section;
 }
+function markChatProposalExpired(message) {
+    if (message.state !== 'pending' || !message.can_confirm) return false;
+    message.can_confirm = false;
+    if (chatConversation?.external_review && typeof chatConversation.pending_count === 'number'
+            && chatConversation.pending_count > 0
+            && typeof message.proposal_expires === 'number'
+            && message.proposal_expires > chatPendingCountEpoch) {
+        chatConversation.pending_count--;
+        const summary = chatConversationList.find(item => item.id === chatConversation.id);
+        if (summary && summary.pending_count > 0) summary.pending_count--;
+        renderChatConversations();
+    }
+    return true;
+}
 function scheduleChatProposalExpiry(message) {
     clearChatExpiryTimer(message.id);
     if (message.state !== 'pending' || !message.can_confirm || typeof message.proposal_expires !== 'number'
             || !chatClockSynced) return;
     const remainingMs = Math.ceil((message.proposal_expires - currentChatEpochSec()) * 1000);
     if (remainingMs <= 0) {
-        message.can_confirm = false;
+        markChatProposalExpired(message);
         return;
     }
     const timer = setTimeout(() => {
@@ -532,15 +562,7 @@ function scheduleChatProposalExpiry(message) {
             scheduleChatProposalExpiry(message);
             return;
         }
-        message.can_confirm = false;
-        if (chatConversation.external_review && typeof chatConversation.pending_count === 'number'
-                && chatConversation.pending_count > 0
-                && message.proposal_expires > chatPendingCountEpoch) {
-            chatConversation.pending_count--;
-            const summary = chatConversationList.find(item => item.id === chatConversation.id);
-            if (summary && summary.pending_count > 0) summary.pending_count--;
-            renderChatConversations();
-        }
+        markChatProposalExpired(message);
         const scrollTop = chatMessages.scrollTop;
         currentCard.replaceWith(chatProposalCard(message));
         chatMessages.scrollTop = scrollTop;

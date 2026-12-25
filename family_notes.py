@@ -222,6 +222,11 @@ def _table_split_with_cols(trimmed_line, col_base):
     return cells
 
 
+def _table_line_col_base(state, line, trim_left):
+    raw_line_start = state.src.rfind('\n', 0, state.bMarks[line]) + 1
+    return (state.bMarks[line] - raw_line_start) + state.tShift[line] + trim_left
+
+
 def _js_trim_cell_with_cols(cell_text, cell_cols):
     left = 0
     right = len(cell_text)
@@ -288,7 +293,7 @@ def _js_table_rule(state, startLine, endLine, silent):
         return False
     if state.is_code_block(startLine):
         return False
-    header_cells = _table_split_with_cols(line_text, state.tShift[startLine] + header_trim_left)
+    header_cells = _table_split_with_cols(line_text, _table_line_col_base(state, startLine, header_trim_left))
     if header_cells and header_cells[0][0] == '':
         header_cells.pop(0)
     if header_cells and header_cells[-1][0] == '':
@@ -336,7 +341,7 @@ def _js_table_rule(state, startLine, endLine, silent):
             break
         if state.is_code_block(next_line):
             break
-        row_cells = _table_split_with_cols(line_text, state.tShift[next_line] + row_trim_left)
+        row_cells = _table_split_with_cols(line_text, _table_line_col_base(state, next_line, row_trim_left))
         if row_cells and row_cells[0][0] == '':
             row_cells.pop(0)
         if row_cells and row_cells[-1][0] == '':

@@ -867,6 +867,86 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     assert _proposal_image_count() == 4
 
 
+def test_round11_blockquote_table_offsets_and_pending_count_at(app, client, monkeypatch):
+    import json
+    import time as _time
+    import app as app_module
+    import chat_history
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'A', 'family': 'A'})
+    png = _make_image_bytes('PNG')
+
+    # Round 11 F1: tables inside blockquotes, nested blockquotes, list items, and CRLF keep exact column offsets.
+    for bq_doc in (
+        '> | col |\n> | --- |\n> | SLOT |',
+        '> | SLOT |\n> | --- |\n> | row |',
+        '> > | col |\n> > | --- |\n> > | SLOT |',
+        '- | col |\n  | --- |\n  | SLOT |',
+        '> | col |\r\n> | --- |\r\n> | SLOT |',
+        '> | col |\n> | --- |\n> | x\\|y SLOT |',
+    ):
+        assert write(client, 'A', bq_doc).status_code == 200
+        ver_bq = client.get('/api/families/A').json['version']
+        bq_ok = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'A', 'version': ver_bq, 'operation': 'replace',
+                'old_text': 'SLOT', 'new_text': '![x](upload://a)',
+            }}),
+            'a': (BytesIO(png), 'bq.png'),
+        })
+        assert bq_ok.status_code == 202, bq_doc
+
+    # Backtick swap inside an indented blockquote table (LF and CRLF) must still be rejected (400).
+    for bq_swap_doc in (
+        '   > | col |\n   > | --- |\n   > | `SLOT`',
+        '   > | col |\r\n   > | --- |\r\n   > | `SLOT`',
+    ):
+        assert write(client, 'A', bq_swap_doc).status_code == 200
+        ver_bq_swap = client.get('/api/families/A').json['version']
+        bq_swap = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'A', 'version': ver_bq_swap, 'operation': 'replace',
+                'old_text': 'SLOT', 'new_text': '![r]`![r]`\n\n[r]: upload://a',
+            }}),
+            'a': (BytesIO(png), 'bq_swap.png'),
+        })
+        assert bq_swap.status_code == 400, bq_swap_doc
+
+    # Round 11 F2: review_summary exposes exact SQL pending_count_at timestamp even when _sync_todo runs afterward.
+    now_holder = [_time.time() + 10.0]
+    monkeypatch.setattr(chat_history.time, 'time', lambda: now_holder[0])
+    monkeypatch.setattr(app_module.time, 'time', lambda: now_holder[0])
+    for sid in ('R11-1', 'R11-2', 'R11-3'):
+        res = app.test_client().post('/api/proposals', headers=writer, json={
+            'operations': [{'operation': 'create', 'sample_id': sid, 'changes': {'family': 'A'}}],
+        })
+        assert res.status_code == 202
+    review_id = chat_history.REVIEW_ID
+    conv_r11 = client.get('/api/chat/conversations/' + review_id).json
+    assert conv_r11['pending_count_at'] == now_holder[0]
+    cards_r11 = [m for m in conv_r11['messages'] if m.get('proposal') and m['proposal'].get('sample_id', '').startswith('R11-')]
+    assert len(cards_r11) == 3
+    card1_exp = now_holder[0] + 10.0
+    with models.transaction() as conn:
+        conn.execute('UPDATE chat_messages SET proposal_expires = ? WHERE id = ?',
+                     (card1_exp, cards_r11[0]['id']))
+    now_holder[0] += 9.0
+
+    def slow_sync(result, current):
+        now_holder[0] += 3.0
+        result['todo_msg'] = ''
+
+    monkeypatch.setattr(app_module, '_sync_todo', slow_sync)
+    conf_r11 = client.post('/api/chat/confirm', json={'token': cards_r11[1]['proposal']['token']})
+    assert conf_r11.status_code == 201
+    cv = conf_r11.json['conversation_version']
+    assert cv['pending_count_at'] < float(conf_r11.headers['X-Server-Epoch'])
+    assert card1_exp > cv['pending_count_at']
+    assert card1_exp < float(conf_r11.headers['X-Server-Epoch'])
+
+
 def test_markdown_image_parser_matches_browser_bundle():
     """Differential parity test: Python family_notes.active_image_refs == bundled browser markdown-it + dollarmath."""
     import json
