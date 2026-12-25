@@ -12,8 +12,19 @@ from difflib import unified_diff
 from markdown_it import MarkdownIt
 from markdown_it.common.entities import entities as _MD_ENTITIES
 from markdown_it.common.normalize_url import normalizeLink as _upstream_normalize_link
-from markdown_it.common.utils import MD_TRIM_CHARS, charCodeAt, charStrAt, isStrSpace, isValidEntityCode, isWhiteSpace
+from markdown_it.common.utils import (
+    ASCII_TRIM_CHARS as _ASCII_TRIM_CHARS,
+    MD_TRIM_CHARS,
+    charCodeAt,
+    charStrAt,
+    isStrSpace,
+    isValidEntityCode,
+    isWhiteSpace,
+)
 from markdown_it.helpers.parse_link_destination import _Result as _LinkDestResult
+from markdown_it.rules_block.heading import heading as _upstream_heading
+from markdown_it.rules_block.lheading import lheading as _upstream_lheading
+from markdown_it.rules_block.paragraph import paragraph as _upstream_paragraph
 from markdown_it.rules_block.reference import MAX_LABEL_LENGTH, getNextLine, reference as _upstream_reference
 from markdown_it.rules_block.table import (
     MAX_AUTOCOMPLETED_CELLS as _TABLE_MAX_AUTOCOMPLETED_CELLS,
@@ -222,9 +233,112 @@ def _table_split_with_cols(trimmed_line, col_base):
     return cells
 
 
+def _line_raw_start(src, bmark):
+    return src.rfind('\n', 0, bmark) + 1
+
+
 def _table_line_col_base(state, line, trim_left):
-    raw_line_start = state.src.rfind('\n', 0, state.bMarks[line]) + 1
+    raw_line_start = _line_raw_start(state.src, state.bMarks[line])
     return (state.bMarks[line] - raw_line_start) + state.tShift[line] + trim_left
+
+
+def _ascii_trim_with_coords(text, coords):
+    left = 0
+    right = len(text)
+    while left < right and text[left] in _ASCII_TRIM_CHARS:
+        left += 1
+    while right > left and text[right - 1] in _ASCII_TRIM_CHARS:
+        right -= 1
+    return text[left:right], coords[left:right]
+
+
+def _get_lines_with_coords(state, begin, end, indent):
+    """Exact mirror of StateBlock.getLines(..., keepLastLF=False) returning (text, [(line, col), ...])."""
+    if begin >= end:
+        return '', []
+    src = state.src
+    src_len = len(src)
+    chunks = []
+    coords = []
+    for line in range(begin, end):
+        line_indent = 0
+        line_start = first = state.bMarks[line]
+        raw_line_start = _line_raw_start(src, line_start)
+        last = state.eMarks[line] + 1 if line + 1 < end else state.eMarks[line]
+        if last > src_len:
+            last = src_len
+        while first < last and line_indent < indent:
+            ch = src[first]
+            if isStrSpace(ch):
+                if ch == '\t':
+                    line_indent += 4 - (line_indent + state.bsCount[line]) % 4
+                else:
+                    line_indent += 1
+            elif first - line_start < state.tShift[line]:
+                line_indent += 1
+            else:
+                break
+            first += 1
+        if line_indent > indent:
+            pad_len = line_indent - indent
+            tab_col = (first - 1) - raw_line_start
+            chunks.append(' ' * pad_len)
+            coords.extend((line, tab_col) for _ in range(pad_len))
+        seg = src[first:last]
+        col0 = first - raw_line_start
+        chunks.append(seg)
+        coords.extend((line, col0 + offset) for offset in range(len(seg)))
+    return ''.join(chunks), coords
+
+
+def _attach_getlines_coords(state, tokens, blk_indent):
+    for tok in tokens:
+        if tok.type == 'inline' and tok.map:
+            raw, coords = _get_lines_with_coords(state, tok.map[0], tok.map[1], blk_indent)
+            trimmed, trimmed_coords = _ascii_trim_with_coords(raw, coords)
+            if trimmed == tok.content:
+                tok.meta['src_coords'] = trimmed_coords
+
+
+def _tracking_paragraph_rule(state, startLine, endLine, silent):
+    before_len = len(state.tokens)
+    blk_indent = state.blkIndent
+    ok = _upstream_paragraph(state, startLine, endLine, silent)
+    if ok and not silent:
+        _attach_getlines_coords(state, state.tokens[before_len:], blk_indent)
+    return ok
+
+
+def _tracking_lheading_rule(state, startLine, endLine, silent):
+    before_len = len(state.tokens)
+    blk_indent = state.blkIndent
+    ok = _upstream_lheading(state, startLine, endLine, silent)
+    if ok and not silent:
+        _attach_getlines_coords(state, state.tokens[before_len:], blk_indent)
+    return ok
+
+
+def _tracking_heading_rule(state, startLine, endLine, silent):
+    before_len = len(state.tokens)
+    ok = _upstream_heading(state, startLine, endLine, silent)
+    if ok and not silent:
+        level = len(state.tokens[before_len].markup)
+        for tok in state.tokens[before_len:]:
+            if tok.type == 'inline' and tok.map:
+                line = tok.map[0]
+                pos = state.bMarks[line] + state.tShift[line] + level
+                maximum = state.skipSpacesBack(state.eMarks[line], pos)
+                tmp = state.skipCharsStrBack(maximum, '#', pos)
+                if tmp > pos and isStrSpace(state.src[tmp - 1]):
+                    maximum = tmp
+                raw_line_start = _line_raw_start(state.src, state.bMarks[line])
+                raw = state.src[pos:maximum]
+                col0 = pos - raw_line_start
+                coords = [(line, col0 + i) for i in range(len(raw))]
+                trimmed, trimmed_coords = _ascii_trim_with_coords(raw, coords)
+                if trimmed == tok.content:
+                    tok.meta['src_coords'] = trimmed_coords
+    return ok
 
 
 def _js_trim_cell_with_cols(cell_text, cell_cols):
@@ -322,7 +436,7 @@ def _js_table_rule(state, startLine, endLine, silent):
         token.map = [startLine, startLine + 1]
         trimmed_text, trimmed_cols = _js_trim_cell_with_cols(col_text, col_map)
         token.content = trimmed_text
-        token.meta['cell_cols'] = trimmed_cols
+        token.meta['src_coords'] = [(startLine, col) for col in trimmed_cols]
         token.children = []
         state.push('th_close', 'th', -1)
     state.push('tr_close', 'tr', -1)
@@ -363,7 +477,7 @@ def _js_table_rule(state, startLine, endLine, silent):
             if i < len(row_cells) and row_cells[i][0]:
                 trimmed_text, trimmed_cols = _js_trim_cell_with_cols(*row_cells[i])
                 token.content = trimmed_text
-                token.meta['cell_cols'] = trimmed_cols
+                token.meta['src_coords'] = [(next_line, col) for col in trimmed_cols]
             else:
                 token.content = ''
             token.children = []
@@ -648,6 +762,9 @@ def _build_journal_markdown(allow_upload=False):
     md = MarkdownIt('js-default', {'html': False, 'breaks': True}).use(_browser_dollarmath_plugin)
     md.block.ruler.at('table', _js_table_rule, {'alt': ['paragraph', 'reference']})
     md.block.ruler.at('reference', _js_reference_rule)
+    md.block.ruler.at('heading', _tracking_heading_rule, {'alt': ['paragraph', 'reference', 'blockquote']})
+    md.block.ruler.at('lheading', _tracking_lheading_rule)
+    md.block.ruler.at('paragraph', _tracking_paragraph_rule)
     md.inline.ruler.at('image', _tracking_image_rule)
     md.helpers.parseLinkLabel = _cached_parse_link_label
     md.helpers.parseLinkDestination = _js_parse_link_destination
@@ -675,74 +792,25 @@ def _image_occurrences(md, content):
     if not content:
         return []
     bounds = None
-    line_cursors = {}
     results = []
     for token in md.parse(content):
-        if token.type != 'inline':
+        if token.type != 'inline' or not token.children:
             continue
-        token_map = token.map
-        inline_text = token.content or ''
-        images = [child for child in (token.children or ()) if child.type == 'image' and child.attrGet('src')]
+        images = [child for child in token.children if child.type == 'image' and child.attrGet('src')]
         if not images:
-            if token_map and token_map[1] - token_map[0] == 1 and inline_text:
-                if bounds is None:
-                    bounds = _line_bounds(content)
-                doc_line = token_map[0]
-                if 0 <= doc_line < len(bounds):
-                    line_start, line_end = bounds[doc_line]
-                    cursor = line_cursors.get(doc_line, line_start)
-                    found = content.find(inline_text, cursor, line_end)
-                    if found < 0 and '|' in inline_text:
-                        escaped_cell = inline_text.replace('|', r'\|')
-                        found = content.find(escaped_cell, cursor, line_end)
-                        if found >= 0:
-                            line_cursors[doc_line] = found + len(escaped_cell)
-                            continue
-                    if found >= 0:
-                        line_cursors[doc_line] = found + len(inline_text)
             continue
-
         if bounds is None:
             bounds = _line_bounds(content)
-        cell_cols = token.meta.get('cell_cols')
-        last_adv = None
+        src_coords = token.meta.get('src_coords')
         for child in images:
             src = child.attrGet('src')
-            i_start, i_end = child.meta.get('inline_span', (0, 0))
-            if cell_cols is not None and token_map and 0 <= token_map[0] < len(bounds) and 0 <= i_start < len(cell_cols):
-                doc_offset = bounds[token_map[0]][0] + cell_cols[i_start]
-                results.append((doc_offset, src))
-                continue
-            if token_map:
-                rel_line = inline_text.count('\n', 0, i_start)
-                doc_line = token_map[0] + rel_line
-            else:
-                doc_line = 0
-            sub_start = inline_text.rfind('\n', 0, i_start) + 1
-            sub_end = inline_text.find('\n', sub_start)
-            sub_line = inline_text[sub_start:] if sub_end < 0 else inline_text[sub_start:sub_end]
-            offset_in_sub = i_start - sub_start
-            if 0 <= doc_line < len(bounds):
-                line_start, line_end = bounds[doc_line]
-                cursor = line_cursors.get(doc_line, line_start)
-                found = content.find(sub_line, cursor, line_end) if sub_line else -1
-                if found >= 0:
-                    doc_offset = found + offset_in_sub
-                    if token_map and token_map[1] - token_map[0] == 1:
-                        last_adv = (doc_line, found + len(sub_line))
-                else:
-                    raw_img = inline_text[i_start:i_end].split('\n', 1)[0]
-                    alt_found = content.find(raw_img, cursor, line_end) if raw_img else -1
-                    if alt_found < 0 and '|' in raw_img:
-                        alt_found = content.find(raw_img.replace('|', r'\|'), cursor, line_end)
-                    doc_offset = alt_found if alt_found >= 0 else cursor
-                    if alt_found >= 0 and token_map and token_map[1] - token_map[0] == 1:
-                        last_adv = (doc_line, alt_found + len(raw_img))
+            i_start, _ = child.meta.get('inline_span', (0, 0))
+            if src_coords is not None and 0 <= i_start < len(src_coords):
+                doc_line, doc_col = src_coords[i_start]
+                doc_offset = bounds[doc_line][0] + doc_col if 0 <= doc_line < len(bounds) else i_start
             else:
                 doc_offset = i_start
             results.append((doc_offset, src))
-        if last_adv is not None:
-            line_cursors[last_adv[0]] = max(line_cursors.get(last_adv[0], 0), last_adv[1])
     return results
 
 

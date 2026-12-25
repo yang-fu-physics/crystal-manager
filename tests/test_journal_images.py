@@ -947,6 +947,68 @@ def test_round11_blockquote_table_offsets_and_pending_count_at(app, client, monk
     assert card1_exp < float(conf_r11.headers['X-Server-Epoch'])
 
 
+def test_round12_exact_src_coords_for_tab_list_continuations_and_headings(app, client, monkeypatch):
+    import json
+    import family_notes
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'A', 'family': 'A'})
+    png = _make_image_bytes('PNG')
+
+    # Round 12 F1: tab-indented list continuation duplicate uploads succeed (202).
+    for base_doc in (
+        '- start\n\tSLOT',
+        '- start\r\n\tSLOT',
+        '1. start\n\tSLOT',
+        '> - start\n> \tSLOT',
+        '## # SLOT ##',
+        'start\n\tSLOT\n===',
+    ):
+        assert write(client, 'A', base_doc).status_code == 200
+        ver = client.get('/api/families/A').json['version']
+        res = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'A', 'version': ver, 'operation': 'replace',
+                'old_text': 'SLOT', 'new_text': '![x](upload://a) ![x](upload://a)',
+            }}),
+            'a': (BytesIO(png), 'tab.png'),
+        })
+        assert res.status_code == 202, base_doc
+        # Verify exact '!' offsets across every occurrence in the merged document.
+        merged = base_doc.replace('SLOT', '![x](upload://a) ![x](upload://a)')
+        occs = family_notes.active_upload_occurrences(merged)
+        assert len(occs) == 2 and occs[0][0] < occs[1][0], (merged, occs)
+        for offset, key in occs:
+            assert merged[offset:offset + len('![x](upload://a)')] == '![x](upload://a)'
+            assert key == 'a'
+
+    # Backtick swap inside tab-indented list continuation (LF & CRLF) must be rejected (400).
+    for swap_doc in (
+        '- start\n\t`SLOT',
+        '- start\r\n\t`SLOT',
+        'start\n\t`SLOT\n---',
+    ):
+        assert write(client, 'A', swap_doc).status_code == 200
+        ver = client.get('/api/families/A').json['version']
+        res = app.test_client().post('/api/proposals', headers=writer, data={
+            'payload': json.dumps({'family_note': {
+                'family': 'A', 'version': ver, 'operation': 'replace',
+                'old_text': 'SLOT', 'new_text': '![same][r]` ![same][r]`\n\n[r]: upload://a',
+            }}),
+            'a': (BytesIO(png), 'tab_swap.png'),
+        })
+        assert res.status_code == 400, swap_doc
+
+    # Pure JSON activating a second duplicate upload:// in a tab-indented list continuation must be rejected (400).
+    assert write(client, 'A', '- start\n\t![x](upload://a) `![x](upload://a)`').status_code == 200
+    ver_json = client.get('/api/families/A').json['version']
+    assert app.test_client().post('/api/proposals', headers=writer, json={
+        'family_note': {'family': 'A', 'version': ver_json, 'operation': 'replace',
+                        'old_text': '`![x](upload://a)`', 'new_text': '![x](upload://a)'},
+    }).status_code == 400
+
+
 def test_markdown_image_parser_matches_browser_bundle():
     """Differential parity test: Python family_notes.active_image_refs == bundled browser markdown-it + dollarmath."""
     import json
@@ -1104,3 +1166,5 @@ process.stdout.write(JSON.stringify(out));
     for md, js_ids in zip(corpus, js_results):
         py_ids = sorted(family_notes.active_image_refs(md))
         assert py_ids == js_ids, f'Parity mismatch for {md!r}: python={py_ids}, js={js_ids}'
+        for offset, img_id in family_notes.active_image_occurrences(md):
+            assert 0 <= offset < len(md) and md[offset] == '!', f'Bad offset {offset} for {img_id} in {md!r}'

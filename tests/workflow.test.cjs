@@ -1538,8 +1538,8 @@ test('delayed expiry timer does not double-decrement pending_count after server 
             ]};
         }
         if (url === '/api/chat/cancel' && options.method === 'POST') {
-            // At nowMs = t0 + 65, c1 is already expired and c2 is cancelled, so server reports pending_count = 1 (c3 only).
-            return {ok: true, headers, json: async () => ({conversation_version: {revision: 3, pending_count: 1}})};
+            // At nowMs = t0 + 65, c1 is already expired and c2 is cancelled (+1 rev -> 2), so server reports pending_count = 1 (c3 only).
+            return {ok: true, headers, json: async () => ({conversation_version: {revision: 2, pending_count: 1}})};
         }
         return {ok: true, headers, json: async () => reviewConv};
     };
@@ -1825,4 +1825,109 @@ test('card expiring client-side during its own slow confirm is not double-subtra
     await tick();
     await tick();
     assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 1/);
+});
+
+test('concurrent cancel from another tab triggers review page reload and prevents stale timer double-decrement', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    let nowMs = 1_700_000_000_000;
+    const timers = new Map();
+    let nextId = 1;
+    w.Date.now = () => nowMs;
+    w.setTimeout = (fn, delay) => {
+        const id = nextId++;
+        timers.set(id, {fn, delay});
+        return id;
+    };
+    w.clearTimeout = id => { timers.delete(id); };
+
+    const t0 = nowMs / 1000;
+    const mkCard = (id, sampleId, expiresAt, state = 'pending', canConfirm = true) => ({
+        id, role: 'assistant', content: '', state, can_confirm: canConfirm, can_undo: false,
+        proposal_expires: expiresAt,
+        proposal: {operation: 'create', sample_id: sampleId, token: 'tok-' + id, diff: [{field: 'family', before: null, after: 'FeSe'}]},
+    });
+    let serverConv = {
+        id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-25T10:00:00',
+        external_review: true, pending_count: 3, pending_count_at: t0, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'A, B, C', created_at: '2026-12-25T10:00:00', images: []},
+            mkCard('cA', 'A', t0 + 60),
+            mkCard('cB', 'B', t0 + 1800),
+            mkCard('cC', 'C', t0 + 1800),
+        ],
+    };
+    let getConvCalls = 0;
+    w.fetch = async (url, options = {}) => {
+        const headers = new w.Headers({'X-Server-Epoch': String(nowMs / 1000)});
+        if (url === '/api/chat/conversations') {
+            return {ok: true, headers, json: async () => [
+                {id: reviewId, title: 'External API · 修改审核', revision: serverConv.revision, updated_at: serverConv.updated_at,
+                 external_review: true, pending_count: serverConv.pending_count, pending_count_at: serverConv.pending_count_at},
+            ]};
+        }
+        if (url === '/api/chat/cancel' && options.method === 'POST') {
+            // Another tab ALREADY cancelled cA (rev 1 -> 2), now this tab cancels cB (rev 2 -> 3), leaving only cC!
+            const countAt = nowMs / 1000;
+            serverConv = {
+                ...serverConv,
+                revision: 3,
+                pending_count: 1,
+                pending_count_at: countAt,
+                messages: [
+                    {id: 'b1', role: 'user', content: 'A, B, C', created_at: '2026-12-25T10:00:00', images: []},
+                    mkCard('cA', 'A', t0 + 60, 'cancelled', false),
+                    mkCard('cB', 'B', t0 + 1800, 'cancelled', false),
+                    mkCard('cC', 'C', t0 + 1800, 'pending', true),
+                ],
+            };
+            return {ok: true, headers, json: async () => ({
+                conversation_version: {revision: 3, updated_at: serverConv.updated_at, external_review: true, pending_count: 1, pending_count_at: countAt},
+            })};
+        }
+        if (url.startsWith('/api/chat/conversations/' + reviewId)) {
+            getConvCalls++;
+            return {ok: true, headers, json: async () => structuredClone(serverConv)};
+        }
+        return {ok: true, headers, json: async () => []};
+    };
+    w.localStorage.setItem('crystal-chat-conversation', reviewId);
+    w.eval("let currentLang = 'zh', isNewSample = false, currentSampleId = null, journal = {};\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await tick();
+
+    assert.equal(getConvCalls, 1);
+    assert.equal(timers.size, 3);
+    const staleATimerEntry = [...timers.entries()].find(([, entry]) => entry.delay === 60000);
+    assert.ok(staleATimerEntry);
+
+    // Cancel cB on this tab at t0 + 10: revision jumped 1 -> 3 (expected 2), so review page reloads cleanly.
+    nowMs += 10_000;
+    const cBButtons = [...el('[data-message-id="cB"]').querySelectorAll('.ai-chat-proposal-actions button')];
+    cBButtons[1].click();
+    await tick();
+    await tick();
+    await tick();
+
+    // Reload happened, cA is now rendered as cancelled, stale cA timer was cleared, only cC timer remains!
+    assert.equal(getConvCalls, 2);
+    assert.equal(timers.size, 1);
+    assert.equal(timers.has(staleATimerEntry[0]), false);
+    assert.equal(el('[data-message-id="cA"] .ai-chat-primary').hidden, true);
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 1/);
+
+    // Even if a stale callback reference fired after cA's expiry time, pending_count MUST remain 1 (cC still pending).
+    nowMs = (t0 + 65) * 1000;
+    staleATimerEntry[1].fn();
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 1/);
+
+    // Finally cC expires: pending_count drops cleanly 1 -> 0.
+    const cCTimer = [...timers.entries()][0];
+    assert.ok(cCTimer);
+    nowMs = (t0 + 1805) * 1000;
+    timers.delete(cCTimer[0]);
+    cCTimer[1].fn();
+    assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 0/);
 });

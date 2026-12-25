@@ -364,7 +364,7 @@ async function loadChatConversations() {
     chatConversationList = await chatRequest('/api/chat/conversations');
     renderChatConversations();
 }
-function setChatConversation(conversation, render = true) {
+function setChatConversation(conversation, render = true, adjustInFlightExpiry = true) {
     if (render && typeof conversation.server_now === 'number') {
         syncChatClockEpoch(conversation.server_now);
     }
@@ -372,7 +372,7 @@ function setChatConversation(conversation, render = true) {
         chatPendingCountEpoch = typeof conversation.pending_count_at === 'number'
             ? conversation.pending_count_at
             : currentChatEpochSec();
-        if (!render && Array.isArray(conversation.messages)) {
+        if (!render && adjustInFlightExpiry && Array.isArray(conversation.messages)) {
             const expiredSinceCount = conversation.messages.filter(item =>
                 item.state === 'pending' && !item.can_confirm
                 && typeof item.proposal_expires === 'number'
@@ -461,19 +461,40 @@ function renderChatConversation() {
     });
     scrollChat();
 }
-function updateChatProposal(message, state, data) {
+async function updateChatProposal(message, state, data) {
     const version = data.conversation_version;
+    const expectedDelta = state === 'cancelled' ? 1 : 2;
+    const concurrentReviewChange = Boolean(
+        chatConversation.external_review
+        && typeof version?.revision === 'number'
+        && version.revision !== chatConversation.revision + expectedDelta
+    );
     clearChatExpiryTimer(message.id);
     Object.assign(message, {
         state, can_confirm: false, can_undo: state === 'saved', outcome: data.todo_msg,
     });
     if (state === 'saved') message.undo_token = data.undo_token;
+    const scrollTop = chatMessages.scrollTop;
+    if (concurrentReviewChange) {
+        // Another tab/session modified the review queue; drop stale local expiry timers
+        // and reload this review page so card states, timers, and pending_count stay exact.
+        clearChatExpiryTimers();
+        setChatConversation({...chatConversation, ...version}, false, false);
+        chatMessages.querySelector(`[data-message-id="${message.id}"]`)?.replaceWith(chatProposalCard(message));
+        chatMessages.scrollTop = scrollTop;
+        try {
+            await loadChatConversation(chatConversation.id, chatConversation.newer ? chatConversation.batch_id : null);
+            chatMessages.scrollTop = scrollTop;
+        } catch {
+            // Keep authoritative server pending_count and cleared stale timers if reload fails.
+        }
+        return;
+    }
     // Claiming and completing this card each increments the revision once.
     // Leave our revision stale if another device changed the conversation too.
     if (chatConversation.external_review || version.revision === chatConversation.revision + 2) {
         setChatConversation({...chatConversation, ...version}, false);
     }
-    const scrollTop = chatMessages.scrollTop;
     chatMessages.querySelector(`[data-message-id="${message.id}"]`).replaceWith(chatProposalCard(message));
     chatMessages.scrollTop = scrollTop;
 }
@@ -553,6 +574,7 @@ function scheduleChatProposalExpiry(message) {
         return;
     }
     const timer = setTimeout(() => {
+        if (chatExpiryTimers.get(message.id) !== timer) return;
         chatExpiryTimers.delete(message.id);
         if (!chatConversation || message.state !== 'pending' || !message.can_confirm) return;
         const currentCard = chatMessages.querySelector(`[data-message-id="${message.id}"]`);
@@ -624,7 +646,7 @@ function chatProposalCard(message) {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({token: proposal.token}),
             });
-            if (chatConversation.external_review) updateChatProposal(message, 'cancelled', conversation);
+            if (chatConversation.external_review) await updateChatProposal(message, 'cancelled', conversation);
             else setChatConversation(conversation);
         } catch (error) {
             outcome.textContent = error.message;
@@ -640,7 +662,7 @@ function chatProposalCard(message) {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({token: proposal.token}),
             });
-            updateChatProposal(message, 'saved', data);
+            await updateChatProposal(message, 'saved', data);
             if (note) journal.updated(data.note);
             else await loadSampleList(searchInput.value, true);
         } catch (error) {
@@ -681,7 +703,7 @@ function chatProposalCard(message) {
                 showForm(t('form.newSampleTitle'), false, false);
                 updateChatContext();
             }
-            updateChatProposal(message, 'undone', data);
+            await updateChatProposal(message, 'undone', data);
             if (note) journal.updated(data.note);
             else await loadSampleList(searchInput.value, true);
         } catch (error) {
