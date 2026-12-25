@@ -1377,3 +1377,71 @@ test('open review card expires automatically, drops preview links and clears tim
     assert.equal(scheduled.size, 0);
     assert.ok(cleared.length >= 1);
 });
+
+test('first-time normal chat with fast client clock calibrates via X-Server-Epoch and keeps new proposal enabled', async t => {
+    const w = await openEditor(t);
+    const el = s => w.document.querySelector(s);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const serverEpochSec = 1_700_000_000;
+    const convId = '2'.repeat(32);
+    const scheduled = [];
+    // Client clock is 1 hour ahead of server clock (larger than 30-minute proposal lifetime).
+    w.Date.now = () => (serverEpochSec + 3600) * 1000;
+    w.setTimeout = (fn, delay) => {
+        scheduled.push({fn, delay});
+        return scheduled.length;
+    };
+    w.clearTimeout = () => {};
+
+    const createdConv = {id: convId, title: '', revision: 0, updated_at: '2026-12-25T10:00:00', messages: []};
+    const repliedConv = {
+        id: convId, title: 'Create S1', revision: 1, updated_at: '2026-12-25T10:00:01',
+        messages: [
+            {id: 'u1', role: 'user', content: 'create S1', created_at: '2026-12-25T10:00:01', images: []},
+            {
+                id: 'p1', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal_expires: serverEpochSec + 1800,
+                proposal: {operation: 'create', sample_id: 'S1', token: 'tok-s1', diff: [{field: 'family', before: null, after: 'FeSe'}]},
+            },
+        ],
+    };
+    w.fetch = async (url, options = {}) => {
+        const headers = new w.Headers({'X-Server-Epoch': String(serverEpochSec)});
+        if (url === '/api/chat/conversations' && options.method === 'POST') {
+            return {ok: true, status: 201, headers, json: async () => createdConv};
+        }
+        if (url === '/api/chat/conversations') {
+            return {ok: true, status: 200, headers, json: async () => []};
+        }
+        if (url === '/api/chat') {
+            const ndjson = new TextEncoder().encode(
+                JSON.stringify({type: 'complete', conversation: repliedConv, server_now: serverEpochSec + 1}) + '\n'
+            );
+            let done = false;
+            return {
+                ok: true, status: 200,
+                headers: new w.Headers({'Content-Type': 'application/x-ndjson', 'X-Server-Epoch': String(serverEpochSec)}),
+                body: {getReader: () => ({read: async () => done ? {done: true} : (done = true, {done: false, value: ndjson}), releaseLock: () => {}})},
+            };
+        }
+        throw new Error('Unexpected fetch: ' + url);
+    };
+    w.eval("let currentLang = 'zh', isNewSample = false, currentSampleId = null, journal = {};\n" +
+        fs.readFileSync('static/js/chat.js', 'utf8'));
+    await tick();
+
+    // Send first chat message in the newly created conversation.
+    el('#aiChatInput').value = 'create S1';
+    el('#aiChatForm').dispatchEvent(new w.Event('submit', {cancelable: true}));
+    await tick();
+    await tick();
+
+    const card = el('[data-message-id="p1"]');
+    assert.ok(card);
+    const buttons = [...card.querySelectorAll('.ai-chat-proposal-actions button')];
+    assert.equal(buttons[0].disabled, false);
+    assert.equal(buttons[1].disabled, false);
+    assert.doesNotMatch(card.querySelector('.ai-chat-outcome').textContent, /已过期/);
+    assert.equal(scheduled.length, 1);
+    assert.ok(scheduled[0].delay >= 1_790_000 && scheduled[0].delay <= 1_800_000, String(scheduled[0].delay));
+});

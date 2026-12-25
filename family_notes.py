@@ -10,7 +10,8 @@ from PIL import Image, ImageOps
 from difflib import unified_diff
 from markdown_it import MarkdownIt
 from markdown_it.common.normalize_url import normalizeLink as _upstream_normalize_link
-from markdown_it.common.utils import MD_TRIM_CHARS, charStrAt, isStrSpace, isWhiteSpace, unescapeAll
+from markdown_it.common.utils import MD_TRIM_CHARS, charCodeAt, charStrAt, isStrSpace, isWhiteSpace, unescapeAll
+from markdown_it.helpers.parse_link_destination import _Result as _LinkDestResult
 from markdown_it.rules_block.reference import MAX_LABEL_LENGTH, getNextLine, reference as _upstream_reference
 from markdown_it.rules_block.table import (
     MAX_AUTOCOMPLETED_CELLS as _TABLE_MAX_AUTOCOMPLETED_CELLS,
@@ -456,12 +457,63 @@ def _browser_dollarmath_plugin(md):
     md.block.ruler.before('fence', 'math_block', math_block)
 
 
+def _js_parse_link_destination(string, pos, maximum):
+    """Port of bundled markdown-it.umd.min.js parseLinkDestination (consumes '\\' before space)."""
+    start = pos
+    result = _LinkDestResult()
+    if charCodeAt(string, pos) == 0x3C:
+        pos += 1
+        while pos < maximum:
+            code = charCodeAt(string, pos)
+            if code == 0x0A or code == 0x3C:
+                return result
+            if code == 0x3E:
+                result.pos = pos + 1
+                result.str = unescapeAll(string[start + 1:pos])
+                result.ok = True
+                return result
+            if code == 0x5C and pos + 1 < maximum:
+                pos += 2
+                continue
+            pos += 1
+        return result
+
+    level = 0
+    while pos < maximum:
+        code = charCodeAt(string, pos)
+        if code is None or code == 0x20 or code < 0x20 or code == 0x7F:
+            break
+        if code == 0x5C and pos + 1 < maximum:
+            if charCodeAt(string, pos + 1) == 0x20:
+                pos += 1
+                continue
+            pos += 2
+            continue
+        if code == 0x28:
+            level += 1
+            if level > 32:
+                return result
+        if code == 0x29:
+            if level == 0:
+                break
+            level -= 1
+        pos += 1
+
+    if start == pos or level != 0:
+        return result
+    result.str = unescapeAll(string[start:pos])
+    result.pos = pos
+    result.ok = True
+    return result
+
+
 def _build_journal_markdown(allow_upload=False):
     """Build a MarkdownIt parser aligned 1:1 with static/js/markdown.js and static/js/journal.js."""
     md = MarkdownIt('js-default', {'html': False, 'breaks': True}).use(_browser_dollarmath_plugin)
     md.block.ruler.at('table', _js_table_rule, {'alt': ['paragraph', 'reference']})
     md.block.ruler.at('reference', _js_reference_rule)
     md.helpers.parseLinkLabel = _cached_parse_link_label
+    md.helpers.parseLinkDestination = _js_parse_link_destination
     md.normalizeLink = _js_normalize_link
     if allow_upload:
         md.validateLink = lambda url: (
@@ -519,8 +571,14 @@ def active_upload_keys(content):
 def _is_destination_candidate(content, start):
     """True only when content[start:] sits where a CommonMark inline or reference destination can begin."""
     i = start - 1
+    saw_inner_ws = False
+    while i >= 0 and content[i] in ' \t':
+        saw_inner_ws = True
+        i -= 1
     if i >= 0 and content[i] == '<':
         i -= 1
+    elif saw_inner_ws:
+        i = start - 1
     while i >= 0 and content[i] in ' \t\r\n>':
         i -= 1
     return (

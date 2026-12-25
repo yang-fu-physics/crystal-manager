@@ -110,6 +110,7 @@ let chatReplyController = null;
 let chatPendingImages = [];
 const chatExpiryTimers = new Map();
 let chatClockOffsetSec = 0;
+let chatClockSynced = false;
 const rememberedChatWidth = localStorage.getItem('crystal-chat-width');
 let chatWidth = rememberedChatWidth === null ? 360 : Number(rememberedChatWidth);
 if (!Number.isFinite(chatWidth)) chatWidth = 360;
@@ -295,12 +296,19 @@ function chatValue(field, value) {
     if (field === 'actual_masses') return value.length ? value.map(item => `${item.element}: ${item.mass.toFixed(4)} g`).join('\n') : '—';
     return String(value);
 }
-async function chatRequest(url, options) {
-    const response = await apiFetch(url, options);
-    const serverEpoch = Number(response.headers?.get?.('X-Server-Epoch'));
+function syncChatClockEpoch(epoch) {
+    const serverEpoch = Number(epoch);
     if (Number.isFinite(serverEpoch) && serverEpoch > 0) {
         chatClockOffsetSec = serverEpoch - Date.now() / 1000;
+        chatClockSynced = true;
     }
+}
+function syncChatClock(response) {
+    syncChatClockEpoch(response?.headers?.get?.('X-Server-Epoch'));
+}
+async function chatRequest(url, options) {
+    const response = await apiFetch(url, options);
+    syncChatClock(response);
     const data = await response.json();
     if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
     return data;
@@ -309,6 +317,7 @@ async function readChatReply(options, onEvent) {
     const response = await apiFetch('/api/chat', {
         ...options, headers: {...options.headers, Accept: 'application/x-ndjson'},
     });
+    syncChatClock(response);
     if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
         if (response.status === 413) throw new Error(currentLang === 'zh' ? '上传内容超过服务器大小限制' : 'Upload exceeds server limit');
         const data = await response.json();
@@ -328,7 +337,10 @@ async function readChatReply(options, onEvent) {
             buffer = lines.pop();
             for (const line of lines) {
                 const event = JSON.parse(line);
-                if (event.type === 'complete') return event.conversation;
+                if (event.type === 'complete') {
+                    syncChatClockEpoch(event.server_now);
+                    return event.conversation;
+                }
                 if (event.type === 'error') throw new Error(event.error);
                 onEvent(event);
             }
@@ -353,7 +365,7 @@ async function loadChatConversations() {
 }
 function setChatConversation(conversation, render = true) {
     if (render && typeof conversation.server_now === 'number') {
-        chatClockOffsetSec = conversation.server_now - Date.now() / 1000;
+        syncChatClockEpoch(conversation.server_now);
     }
     chatConversation = conversation;
     const {messages, ...summary} = conversation;
@@ -488,7 +500,8 @@ function chatProposalImages(message) {
 }
 function scheduleChatProposalExpiry(message) {
     clearChatExpiryTimer(message.id);
-    if (message.state !== 'pending' || !message.can_confirm || typeof message.proposal_expires !== 'number') return;
+    if (message.state !== 'pending' || !message.can_confirm || typeof message.proposal_expires !== 'number'
+            || !chatClockSynced) return;
     const remainingMs = Math.ceil((message.proposal_expires - currentChatEpochSec()) * 1000);
     if (remainingMs <= 0) {
         message.can_confirm = false;

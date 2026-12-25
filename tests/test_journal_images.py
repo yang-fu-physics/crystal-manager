@@ -327,10 +327,14 @@ def test_external_proposal_image_validation_merge_and_conflict(app, client, monk
         'payload': json.dumps({'operations': [{'operation': 'create', 'sample_id': 'X', 'changes': {}}]}),
         'f1': (BytesIO(png), 'a.png'),
     }).status_code == 400
-    # Missing payload / extra form field / invalid JSON / 0 files (multipart) / 9 files.
+    # Missing payload / extra form field / invalid JSON / huge int / 0 files (multipart) / 9 files.
     assert submit({'f1': (BytesIO(png), 'a.png')}).status_code == 400
     assert submit({'payload': '{}', 'extra': '1', 'f1': (BytesIO(png), 'a.png')}).status_code == 400
     assert submit({'payload': '{bad', 'f1': (BytesIO(png), 'a.png')}).status_code == 400
+    assert submit({
+        'payload': '{"family_note": {"family": "A", "version": ' + ('9' * 4500) + '}}',
+        'f1': (BytesIO(png), 'a.png'),
+    }).status_code == 400
     assert submit({'payload': json.dumps({'family_note': {
         'family': 'A', 'version': ver_a, 'operation': 'append', 'new_text': 'text',
     }})}, content_type='multipart/form-data').status_code == 400
@@ -564,6 +568,8 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         '\ufeff| a |\n| --- |\n| data | ![Fig](upload://a) |',
         '![Fig](\x85upload://a)',
         '![Fig](&#xFEFF;upload://a)',
+        '[a](https://example.test\\ "![Fig](upload://a)")',
+        '[r]: https://example.test\\ "![Fig](upload://a)"\n\n[a][r]',
         '![Fig](upload:&#47;&#47;a)',
         '![Fig](upload:\\/\\/a)',
         '![Fig](upload://a&#49;)',
@@ -597,6 +603,9 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         '![upload://a]\n\n[upload://a]: upload://a',
         '![fig][foo: upload://a]\n\n[foo: upload://a]: upload://a',
         f'![ok](upload://a)\n\n&#{"9" * 4500};',
+        # Round 6 F4: angle-bracket upload destination with leading/trailing spaces or tabs.
+        '![fig](< upload://a >)',
+        '![fig][r]\n\n[r]: <\tupload://a\t>',
     )):
         ver_cur = client.get('/api/families/B').json['version']
         res = app.test_client().post('/api/proposals', headers=writer, data={
@@ -716,6 +725,10 @@ def test_markdown_image_parser_matches_browser_bundle():
         f'\ufeff| a |\n| --- |\n| data | ![fig]({p1}) |',
         f'| a | b |\n| --- | --- |\n\ufeff| data | ![fig]({p1}) |',
         f'| a | b |\n| --- | --- |\n\ufeff| data | ![fig](&#47;api&#47;family-note&#47;images&#47;{id1}) |',
+        # Round 6 F1 & F4 parity cases (backslash before space in destination, spaces inside angle brackets).
+        f'[a](https://example.test\\ "![fig]({p1})")',
+        f'[r]: https://example.test\\ "![fig]({p1})"\n\n[a][r]',
+        f'![fig](< {p1} >)',
     ]
 
     js_script = r"""

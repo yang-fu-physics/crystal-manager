@@ -570,7 +570,7 @@ def external_proposals():
             raise BadRequest('payload 文本过长')
         try:
             data = json.loads(raw_payload)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, ValueError) as exc:
             raise BadRequest('payload 必须是有效的 JSON 对象') from exc
     else:
         data = request.get_json()
@@ -636,8 +636,12 @@ def external_proposals():
 @app.route('/api/chat/conversations', methods=['GET', 'POST'])
 def chat_conversations():
     if request.method == 'POST':
-        return jsonify(chat_history.create_conversation()), 201
+        response = jsonify(chat_history.create_conversation())
+        response.headers['X-Server-Epoch'] = str(time.time())
+        response.cache_control.no_store = True
+        return response, 201
     response = jsonify(chat_history.list_conversations())
+    response.headers['X-Server-Epoch'] = str(time.time())
     response.cache_control.no_store = True
     return response
 
@@ -696,9 +700,14 @@ def sample_chat():
     model_data = {**data, 'messages': chat_history.model_messages(conversation, data['message']), 'images': images}
     if request.accept_mimetypes.best_match(('application/json', 'application/x-ndjson')) == 'application/x-ndjson':
         return Response(stream_with_context(stream_sample_chat(model_data, conversation, images)),
-                        mimetype='application/x-ndjson', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+                        mimetype='application/x-ndjson',
+                        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
+                                 'X-Server-Epoch': str(time.time())})
     result = ai_chat.chat(model_data, conversation['id'])
-    return jsonify(save_chat_turn(conversation, data['message'], result, images))
+    response = jsonify(save_chat_turn(conversation, data['message'], result, images))
+    response.headers['X-Server-Epoch'] = str(time.time())
+    response.cache_control.no_store = True
+    return response
 
 
 def stream_sample_chat(data, conversation, images):
@@ -708,7 +717,7 @@ def stream_sample_chat(data, conversation, images):
             for event in events:
                 if event['type'] == 'complete':
                     result = save_chat_turn(conversation, data['message'], event['result'], images)
-                    event = {'type': 'complete', 'conversation': result['conversation']}
+                    event = {'type': 'complete', 'conversation': result['conversation'], 'server_now': time.time()}
                 yield json.dumps(event, ensure_ascii=False) + '\n'
     except HTTPException as exc:
         yield json.dumps({'type': 'error', 'error': exc.description}, ensure_ascii=False) + '\n'
