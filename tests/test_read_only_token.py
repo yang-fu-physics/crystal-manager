@@ -337,6 +337,13 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'![fig][missing]\n\n[fig]: {img_path}',
         f'- ![foo\n- bar]({img_path})',
         f'![Fig\n\ncaption]({img_path})',
+        # Round 4 F1-F2: browser DollarMath parity (mid-line $$ close, Unicode subscript digits) and U+FEFF ref labels.
+        f'$$x$$ (1)\n![Fig]({img_path})\n$$y$$',
+        f'H\u2082$![Fig]({img_path})$',
+        f'![Fig][fig]\n\n[fig\uFEFF]: https://example.org/a.png\n[fig]: {img_path}',
+        f'[\uFEFF]: {img_path}\n\n![Fig][\uFEFF]',
+        f'a $$ ![Fig]({img_path}) $$ b',
+        f'[a $b ![Fig]({img_path})](https://example.test) c$',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': inactive_md})
         assert updated.status_code == 200, inactive_md
@@ -367,6 +374,12 @@ def test_token_rejects_non_image_external_suffixed_and_code_references(client, a
         f'---\n[a]: {img_path}\n\n![Fig][a]',
         f'![Fig](&#47;api&#47;family-note&#47;images&#47;{key})',
         f'![Fig](\\/api\\/family-note\\/images\\/{key})',
+        # Round 4 F1-F2: reverse cases (Unicode digit before $ does NOT block math, U+FEFF normalizes as ref space).
+        f'H\u2082$x$![Fig](&#47;api&#47;family-note&#47;images&#47;{key})$y$',
+        f'2$![Fig]({img_path})$',
+        f'![Fig][fig]\n\n[fig\uFEFF]: {img_path}',
+        f'![Fig][a b]\n\n[a\uFEFFb]: {img_path}',
+        f'[\uFEFF]: https://example.org/a.png "x\n![Fig]({img_path})\ny"',
     ):
         updated = client.put(note_url, headers={'If-Match': etag}, json={'content': active_md})
         assert updated.status_code == 200, active_md

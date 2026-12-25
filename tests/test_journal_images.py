@@ -491,6 +491,8 @@ def test_json_unbound_upload_placeholder_replace_concat_and_cleanup_query_plan(a
         '$a' * 45000,
         '[a](u "' * 12000 + '\n\n',
         '$$\n' * 30000,
+        '$$a\n' * 25000,
+        '$$$' * 30000,
     ):
         for fn, expected in ((family_notes.active_image_refs, set()), (family_notes.upload_image_spans, [])):
             t0 = time.perf_counter()
@@ -525,11 +527,15 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
     ver_b = client.get('/api/families/B').json['version']
     png = _make_image_bytes('PNG')
 
-    # Round 3 F5: backslash-escaped and HTML-entity-encoded cross-family image paths are rejected everywhere.
+    # Round 3 F5 & Round 4 F1-F2: disguised cross-family image paths (escaped, entities, DollarMath, U+FEFF) rejected everywhere.
+    enc_key = f'&#47;api&#47;family-note&#47;images&#47;{KEY}'
     for disguised in (
         f'![x](\\/api\\/family-note\\/images\\/{KEY})',
-        f'![x](&#47;api&#47;family-note&#47;images&#47;{KEY})',
-        f'![x][r]\n\n[r]: &#47;api&#47;family-note&#47;images&#47;{KEY}',
+        f'![x]({enc_key})',
+        f'![x][r]\n\n[r]: {enc_key}',
+        f'H\u2082$x$![x]({enc_key})$y$',
+        f'![x][fig]\n\n[fig\uFEFF]: {enc_key}',
+        f'[\uFEFF]: https://example.org/a.png "x\n![x]({enc_key})\ny"',
     ):
         assert write(client, 'B', disguised).status_code == 400, disguised
         assert app.test_client().post('/api/proposals', headers=writer, json={
@@ -542,13 +548,17 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
             'a': (BytesIO(png), 'a.png'),
         }).status_code == 400, disguised
 
-    # Round 3 F1-F4 & escaped upload:// rejected in multipart mode.
+    # Round 3 F1-F4, Round 4 F1-F2 & escaped upload:// rejected in multipart mode.
     for bad_md in (
         '-     ![Fig](upload://a)',
         '[r]: https://example.com "intro\n![Fig](upload://a)\nend"\n\n[text][r]',
         '![fig][missing]\n\n[fig]: upload://a',
         '- ![foo\n- bar](upload://a)',
         '![Fig\n\ncaption](upload://a)',
+        '$$x$$ (1)\n![Fig](upload://a)\n$$y$$',
+        'H\u2082$![Fig](upload://a)$',
+        '![Fig][fig]\n\n[fig\uFEFF]: https://example.org/a.png\n[fig]: upload://a',
+        '[\uFEFF]: upload://a\n\n![Fig][\uFEFF]',
         '![Fig](upload:&#47;&#47;a)',
         '![Fig](upload:\\/\\/a)',
         '![Fig](upload://a&#49;)',
@@ -564,13 +574,18 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
         assert res.status_code == 400, bad_md
     assert _proposal_image_count() == 0 and not chat_history.list_conversations()
 
-    # Round 3 F2, F4, F6 & nested/query upload edge cases succeed end-to-end.
+    # Round 3 F2, F4, F6 & Round 4 F2-F3 & nested/query upload edge cases succeed end-to-end.
     for idx, good_md in enumerate((
         '# Results\n[a]: upload://a\n\n![Fig][a]',
         '[r]: upload://a "intro\nmore\nend"\n\n![Fig][r]',
         '`open\n\n![Fig](upload://a)\n\nclose`',
         '![![inner](upload://a)](upload://a)',
         '![ok](upload://a) ![ext](https://example.test/?u=upload://a)',
+        # Round 4 F3: external URL query containing numeric HTML entity right after upload://a must not trigger IndexError.
+        '![ok](upload://a) ![ext](https://example.test/?ref=upload://a&#49;)',
+        # Round 4 F1-F2: reverse DollarMath and U+FEFF ref label active uploads succeed.
+        'H\u2082$x$![ok](upload://a)$y$',
+        '![ok][fig]\n\n[fig\uFEFF]: upload://a',
     )):
         ver_cur = client.get('/api/families/B').json['version']
         res = app.test_client().post('/api/proposals', headers=writer, data={
@@ -589,6 +604,8 @@ def test_round3_decoded_ownership_and_commonmark_upload_edge_cases(app, client, 
             assert confirmed.json['note']['content'] == f'![![inner](upload://a)]({img_url})'
         elif idx == 4:
             assert 'https://example.test/?u=upload://a' in confirmed.json['note']['content']
+        elif idx == 5:
+            assert 'https://example.test/?ref=upload://a&#49;' in confirmed.json['note']['content']
         assert app.test_client().get(img_url, headers=writer).status_code == 200
         assert app.test_client().head(img_url, headers=writer).status_code == 200
 
@@ -658,6 +675,26 @@ def test_markdown_image_parser_matches_browser_bundle():
         f'\\![a]({p1})',
         f'<https://example.test/?x=![a]({p1})>',
         f'| col |\n| --- |\n| ![a]({p1}) |',
+        # Round 4 F1-F2 parity cases (DollarMath mid-line close, Unicode digits, spaces in $$, U+FEFF ref labels).
+        f'$$x$$ (1)\n![a]({p1})\n$$y$$',
+        f'$$x$$ ![a]({p1}) $$y$$',
+        f'$$ ![a]({p1}) $$',
+        f'a $$ ![a]({p1}) $$ b',
+        f'H\u2082$![a]({p1})$',
+        f'H\u2082$x$![a](&#47;api&#47;family-note&#47;images&#47;{id1})$y$',
+        f'2$![a]({p1})$',
+        f'$![a]({p1})$2',
+        f'$![a]({p1})$\u2082',
+        f'[a $b ![x]({p1})](https://example.test) c$',
+        f'[a $b](https://example.test "![x]({p1})") c$',
+        f'![a][fig]\n\n[fig\uFEFF]: https://example.org/a.png\n[fig]: {p1}',
+        f'![a][fig]\n\n[fig\uFEFF]: &#47;api&#47;family-note&#47;images&#47;{id1}',
+        f'![a][\uFEFFfig\uFEFF]\n\n[fig]: {p1}',
+        f'![a][a b]\n\n[a\uFEFFb]: {p1}',
+        f'[\uFEFF]: {p1}\n\n![a][\uFEFF]',
+        f'[\uFEFF]: https://example.org/a.png "x\n![a]({p1})\ny"',
+        f'| a\uFEFF | b |\n| --- | --- |\n| ![x]({p1}) | c |',
+        f'| a | b |\uFEFF\n| --- | --- |\uFEFF\n| ![x]({p1}) | c |\uFEFF',
     ]
 
     js_script = r"""

@@ -1,6 +1,7 @@
 """Append-only family journals. The latest snapshot is also the current document."""
 from contextlib import closing
 import hashlib
+import html
 import re
 import secrets
 import uuid
@@ -9,7 +10,8 @@ from io import BytesIO
 from PIL import Image, ImageOps
 from difflib import unified_diff
 from markdown_it import MarkdownIt
-from mdit_py_plugins.dollarmath import dollarmath_plugin
+from markdown_it.common.utils import MD_TRIM_CHARS, isWhiteSpace
+from markdown_it.rules_block.reference import MAX_LABEL_LENGTH, getNextLine, reference as _upstream_reference
 
 from flask import Blueprint, Response, g, jsonify, request
 from werkzeug.exceptions import BadRequest, Conflict, NotFound
@@ -99,16 +101,205 @@ def _cached_parse_link_label(state, start, disableNested=False):
     return label_end
 
 
+_JS_TRIM_CHARS = MD_TRIM_CHARS + '\ufeff'
+_JS_TRIM_RE = re.compile('[' + re.escape(_JS_TRIM_CHARS) + ']+')
+
+
+def _js_trim(text):
+    return text.strip(_JS_TRIM_CHARS)
+
+
+def _js_normalize_reference(label):
+    return _JS_TRIM_RE.sub(' ', _js_trim(label)).lower().upper()
+
+
+class _JsReferenceMap(dict):
+    """Reference dictionary matching browser markdown-it JS normalizeReference (including U+FEFF)."""
+
+    def get(self, key, default=None):
+        return super().get(_js_normalize_reference(key), default)
+
+    def __contains__(self, key):
+        return super().__contains__(_js_normalize_reference(key))
+
+    def __getitem__(self, key):
+        return super().__getitem__(_js_normalize_reference(key))
+
+    def __setitem__(self, key, value):
+        norm = _js_normalize_reference(key)
+        if norm not in self:
+            super().__setitem__(norm, value)
+
+
+def _js_reference_rule(state, startLine, endLine, silent):
+    """Wrap markdown-it-py reference rule so U+FEFF-only labels are rejected and lookup uses JS normalization."""
+    pos = state.bMarks[startLine] + state.tShift[startLine]
+    if not state.is_code_block(startLine) and pos < state.eMarks[startLine] and state.src[pos] == '[':
+        string = state.src[pos:state.eMarks[startLine] + 1]
+        maximum = len(string)
+        next_line = startLine + 1
+        label_end = None
+        i = 1
+        while i < maximum and i <= MAX_LABEL_LENGTH + 1:
+            ch = string[i]
+            if ch == '[':
+                return False
+            if ch == ']':
+                label_end = i
+                break
+            if ch == '\n':
+                line_content = getNextLine(state, next_line)
+                if line_content is not None:
+                    string += line_content
+                    maximum = len(string)
+                    next_line += 1
+            elif ch == '\\':
+                i += 1
+                if i < maximum and string[i] == '\n':
+                    line_content = getNextLine(state, next_line)
+                    if line_content is not None:
+                        string += line_content
+                        maximum = len(string)
+                        next_line += 1
+            i += 1
+        if label_end is not None and not _js_normalize_reference(string[1:label_end]):
+            return False
+        if not silent and 'references' not in state.env:
+            state.env['references'] = _JsReferenceMap()
+            matched = _upstream_reference(state, startLine, endLine, silent)
+            if not matched and not state.env['references']:
+                del state.env['references']
+            return matched
+    return _upstream_reference(state, startLine, endLine, silent)
+
+
+def _is_escaped_dollar(src, pos):
+    backslashes = 0
+    i = pos - 1
+    while i >= 0 and src[i] == '\\':
+        backslashes += 1
+        i -= 1
+    return backslashes > 0 and (backslashes % 2 == 1)
+
+
+def _is_js_digit_at(src, idx):
+    return 0 <= idx < len(src) and '0' <= src[idx] <= '9'
+
+
+def _is_md_ws_at(src, idx):
+    return 0 <= idx < len(src) and isWhiteSpace(ord(src[idx]))
+
+
+def _browser_dollarmath_plugin(md):
+    """Port of bundled static/js/vendor/markdown-it-dollarmath.umd.min.js with journal.js options."""
+
+    def math_inline(state, silent):
+        src = state.src
+        pos = state.pos
+        if src[pos] != '$':
+            return False
+        if _is_md_ws_at(src, pos + 1):
+            return False
+        if _is_js_digit_at(src, pos - 1):
+            return False
+        if _is_escaped_dollar(src, pos):
+            return False
+
+        is_double = pos + 1 < len(src) and src[pos + 1] == '$'
+        search = pos + (2 if is_double else 1)
+        end = -1
+        while True:
+            end = src.find('$', search)
+            if end < 0:
+                return False
+            if _is_escaped_dollar(src, end):
+                search = end + 1
+            elif is_double and (end + 1 >= len(src) or src[end + 1] != '$'):
+                search = end + 1
+            else:
+                if is_double:
+                    end += 1
+                break
+
+        if _is_md_ws_at(src, end - 1):
+            return False
+        if _is_js_digit_at(src, end + 1):
+            return False
+
+        content = src[pos + 2:end - 1] if is_double else src[pos + 1:end]
+        if not content:
+            return False
+
+        if not silent:
+            token = state.push('math_inline_double' if is_double else 'math_inline', 'math', 0)
+            token.content = content
+            token.markup = '$$' if is_double else '$'
+        state.pos = end + 1
+        return True
+
+    def math_block(state, startLine, endLine, silent):
+        pos = state.bMarks[startLine] + state.tShift[startLine]
+        end = state.eMarks[startLine]
+        if state.sCount[startLine] - state.blkIndent >= 4:
+            return False
+        if pos + 2 > end:
+            return False
+        if state.src[pos] != '$' or state.src[pos + 1] != '$':
+            return False
+
+        have_end_marker = False
+        next_line = startLine
+        line_text = state.src[pos:end]
+        trimmed = _js_trim(line_text)
+        if len(trimmed) > 3 and trimmed.endswith('$$'):
+            have_end_marker = True
+            end = end - 2 - (len(line_text) - len(trimmed))
+
+        if not have_end_marker:
+            fail_cache = getattr(state, '_math_block_fail_until', None)
+            if fail_cache is None:
+                fail_cache = {}
+                state._math_block_fail_until = fail_cache
+            cache_key = (state.parentType, state.blkIndent, endLine)
+            if startLine < fail_cache.get(cache_key, -1):
+                return False
+            hit_blank = False
+            while next_line + 1 < endLine:
+                next_line += 1
+                line_start = state.bMarks[next_line] + state.tShift[next_line]
+                end = state.eMarks[next_line]
+                line_text = state.src[line_start:end]
+                next_trimmed = _js_trim(line_text)
+                if next_trimmed.endswith('$$'):
+                    have_end_marker = True
+                    end = end - 2 - (len(line_text) - len(next_trimmed))
+                    break
+                if next_trimmed == '':
+                    hit_blank = True
+                    break
+            if not have_end_marker:
+                fail_limit = next_line if hit_blank else endLine
+                if fail_limit > fail_cache.get(cache_key, -1):
+                    fail_cache[cache_key] = fail_limit
+                return False
+
+        state.line = next_line + 1
+        if not silent:
+            token = state.push('math_block', 'math', 0)
+            token.block = True
+            token.content = _js_trim(state.src[pos + 2:end])
+            token.markup = '$$'
+            token.map = [startLine, state.line]
+        return True
+
+    md.inline.ruler.before('escape', 'math_inline', math_inline)
+    md.block.ruler.before('fence', 'math_block', math_block)
+
+
 def _build_journal_markdown(allow_upload=False):
     """Build a MarkdownIt parser aligned 1:1 with static/js/markdown.js and static/js/journal.js."""
-    md = MarkdownIt('js-default', {'html': False, 'breaks': True}).use(
-        dollarmath_plugin,
-        allow_space=False,
-        allow_digits=False,
-        allow_labels=False,
-        allow_blank_lines=False,
-        double_inline=True,
-    )
+    md = MarkdownIt('js-default', {'html': False, 'breaks': True}).use(_browser_dollarmath_plugin)
+    md.block.ruler.at('reference', _js_reference_rule)
     md.helpers.parseLinkLabel = _cached_parse_link_label
     if allow_upload:
         md.validateLink = lambda url: (
@@ -179,15 +370,16 @@ def _upload_image_spans_with_srcs(content):
     if not occurrences:
         raise BadRequest('图片占位符必须使用字面 upload://<key> 语法，不支持转义或 HTML 实体编码')
 
+    unescaped_content = html.unescape(content)
     nonce = secrets.token_hex(4)
-    while nonce in content:
+    while nonce in content or nonce in unescaped_content:
         nonce = secrets.token_hex(4)
 
     pieces = []
     cursor = 0
     tag_to_occ = {}
     for idx, (start, end, key) in enumerate(occurrences):
-        tag = f'upload://{nonce}_{idx}'
+        tag = f'upload://{nonce}_{idx}_{nonce}'
         tag_to_occ[tag] = (start, end, key)
         pieces.append(content[cursor:start])
         pieces.append(tag)
@@ -199,7 +391,7 @@ def _upload_image_spans_with_srcs(content):
     if len(tagged_srcs) != len(orig_srcs):
         raise BadRequest('图片占位符语法无效，请使用标准的 ![说明](upload://<key>) 写法')
 
-    tag_re = re.compile(rf'upload://{nonce}_(\d+)')
+    tag_re = re.compile(rf'upload://{nonce}_(\d+)_{nonce}')
     spans = []
     seen_spans = set()
     for orig_src, tagged_src in zip(orig_srcs, tagged_srcs):
@@ -212,7 +404,10 @@ def _upload_image_spans_with_srcs(content):
                 seen_spans.add(span_key)
                 spans.append(occ)
         else:
-            restored = tag_re.sub(lambda m: 'upload://' + occurrences[int(m.group(1))][2], tagged_src)
+            restored = tag_re.sub(
+                lambda m: ('upload://' + tag_to_occ[m.group(0)][2]) if m.group(0) in tag_to_occ else m.group(0),
+                tagged_src,
+            )
             if restored != orig_src:
                 raise BadRequest('图片占位符语法无效，请使用标准的 ![说明](upload://<key>) 写法')
 
