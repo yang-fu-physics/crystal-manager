@@ -1,3 +1,6 @@
+import importlib.util
+from pathlib import Path
+
 import pytest
 
 import app as app_module
@@ -39,3 +42,19 @@ def test_listed_token_values_are_validated_as_secrets(monkeypatch):
     with pytest.raises(RuntimeError):
         validate_credentials('private password', 's' * 40, listed)
     validate_credentials('private password', 'k' * 40, listed)
+
+
+@pytest.mark.parametrize("key", ["READ_ONLY_API_TOKEN", "READ_WRITE_API_TOKEN"])
+@pytest.mark.parametrize("container", [list, tuple])
+def test_app_startup_rejects_secret_key_reused_in_token_list(monkeypatch, key, container):
+    reused_secret = "s" * 40
+    monkeypatch.setattr(test_config, "SECRET_KEY", reused_secret, raising=False)
+    monkeypatch.setattr(test_config, "READ_ONLY_API_TOKEN", "", raising=False)
+    monkeypatch.setattr(test_config, "READ_WRITE_API_TOKEN", "", raising=False)
+    monkeypatch.setattr(test_config, key, container(["other-valid-token", reused_secret]), raising=False)
+
+    spec = importlib.util.spec_from_file_location("_app_startup_security_check", Path(app_module.__file__))
+    isolated = importlib.util.module_from_spec(spec)
+    with pytest.raises(RuntimeError, match="SECRET_KEY") as error:
+        spec.loader.exec_module(isolated)
+    assert reused_secret not in str(error.value)
