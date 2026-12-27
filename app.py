@@ -44,6 +44,18 @@ import backup as _backup_module
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from molmass_data import elenmentsmasstable
 
+def api_token_values(key):
+    """Configured Bearer tokens for a config key: one string, or a list/tuple of strings."""
+    value = getattr(config, key, '')
+    if isinstance(value, str):
+        values = (value,)
+    elif isinstance(value, (list, tuple)):
+        values = value
+    else:
+        return ()
+    return tuple(item for item in values if isinstance(item, str) and item.strip())
+
+
 def validate_credentials(password, secret, other_secrets=()):
     if not isinstance(password, str) or password.strip() in ('', 'your-password-here', 'your-password'):
         raise RuntimeError('Set a private LOGIN_PASSWORD in config.py before starting.')
@@ -55,8 +67,9 @@ def validate_credentials(password, secret, other_secrets=()):
 
 validate_credentials(
     getattr(config, 'LOGIN_PASSWORD', None), getattr(config, 'SECRET_KEY', None),
-    [getattr(config, key, None) for key in ('READ_ONLY_API_TOKEN', 'READ_WRITE_API_TOKEN',
-                                           'OPENAI_API_KEY', 'AI_CHAT_API_KEY', 'MS_CLIENT_SECRET')])
+    [*api_token_values('READ_ONLY_API_TOKEN'), *api_token_values('READ_WRITE_API_TOKEN'),
+     getattr(config, 'OPENAI_API_KEY', None), getattr(config, 'AI_CHAT_API_KEY', None),
+     getattr(config, 'MS_CLIENT_SECRET', None)])
 app = Flask(__name__)
 app.register_blueprint(family_notes.api)
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max upload
@@ -120,8 +133,7 @@ def check_login():
         supplied = authorization[1].encode('utf-8') if len(authorization) == 2 else b''
 
         def matches(key):
-            value = getattr(config, key, '')
-            return isinstance(value, str) and bool(value.strip()) and compare_digest(supplied, value.encode('utf-8'))
+            return any(compare_digest(supplied, item.encode('utf-8')) for item in api_token_values(key))
 
         read_only = matches('READ_ONLY_API_TOKEN')
         read_write = matches('READ_WRITE_API_TOKEN')

@@ -40,7 +40,7 @@ description: >-
 **安全与权限铁律**：
 - **禁止自动跟随 HTTP 重定向**，且默认强制 HTTPS，防止 `Authorization` 请求头因重定向或明文传输泄露。
 - **严禁操作（均返回 `403`）**：直接写/删样品、直接写/删体系研究记录、读取研究记录历史版本、读取待审核暂存插图（`/api/chat/proposal-images/*`）、体系或母体重命名/合并（`POST /api/families/rename`、`POST /api/families/parents/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX、上传样品附件（即使附带网页 Cookie 也一样 `403`）。仅当前研究记录正文中引用的独立插图允许令牌下载；历史版本独有插图返回 `404`。
-- 若服务端把 `READ_WRITE_API_TOKEN` 设成了与 `READ_ONLY_API_TOKEN` 相同的值，服务端强制维持只读权限，不会升级。
+- 若服务端把 `READ_WRITE_API_TOKEN` 设成了与 `READ_ONLY_API_TOKEN` 相同的值（含列表中的某一项），服务端强制维持只读权限，不会升级。
 - 遇到 `403` 或超出令牌权限的需求，**明确引导用户在网页端操作**，切勿绕过。
 
 ---
