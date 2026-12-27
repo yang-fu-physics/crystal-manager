@@ -214,3 +214,52 @@ def test_concurrent_external_submissions_keep_both_batches(app, client, writer):
     assert inbox['pending_count'] == 2
     messages = client.get('/api/chat/conversations/' + inbox['id']).json['messages']
     assert {m['proposal']['sample_id'] for m in messages if m['can_confirm']} == {'A', 'B'}
+
+
+def test_token_list_keeps_old_and_new_read_write_keys_simultaneously(client, monkeypatch):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', ['read-old', 'read-new'], raising=False)
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', ['write-old', 'write-new'], raising=False)
+    for index, token in enumerate(('write-old', 'write-new')):
+        headers = {'Authorization': f'Bearer {token}'}
+        assert client.get('/api/samples', headers=headers).status_code == 200
+        queued = client.post('/api/proposals', headers=headers,
+                             json={'operations': [dict(CREATE, sample_id=f'L{index}')]})
+        assert queued.status_code == 202
+    for token in ('read-old', 'read-new'):
+        headers = {'Authorization': f'Bearer {token}'}
+        assert client.get('/api/samples', headers=headers).status_code == 200
+        denied = client.post('/api/proposals', json={'operations': [CREATE]}, headers=headers)
+        assert denied.status_code == 403 and '只读令牌' in denied.json['error']
+    assert client.post('/api/proposals', json={'operations': [CREATE]},
+                       headers={'Authorization': 'Bearer missing'}).status_code == 401
+
+
+def test_token_shared_between_roles_stays_read_only_inside_lists(client, monkeypatch):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', ['shared-key', 'read-only-key'], raising=False)
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', ['shared-key', 'write-only-key'], raising=False)
+    shared = {'Authorization': 'Bearer shared-key'}
+    assert client.get('/api/samples', headers=shared).status_code == 200
+    denied = client.post('/api/proposals', json={'operations': [CREATE]}, headers=shared)
+    assert denied.status_code == 403 and '只读令牌' in denied.json['error']
+    assert client.post('/api/proposals', json={'operations': [CREATE]},
+                       headers={'Authorization': 'Bearer write-only-key'}).status_code == 202
+
+
+@pytest.mark.parametrize('value', [42, True, None, {'key': 'value'}, ['', '   ', 7]])
+def test_invalid_token_configuration_never_authorizes(client, monkeypatch, value):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', value, raising=False)
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', value, raising=False)
+    for method in ('GET', 'POST'):
+        response = client.open('/api/samples', method=method,
+                               headers={'Authorization': 'Bearer isolated-test-key'}, json={'id': 'DENIED'})
+        assert response.status_code == 401
+
+
+def test_valid_list_entries_survive_invalid_ones(client, monkeypatch):
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', ['read-list-key', 5, None], raising=False)
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', ('write-list-key', ['nested']), raising=False)
+    assert client.get('/api/samples', headers={'Authorization': 'Bearer read-list-key'}).status_code == 200
+    queued = client.post('/api/proposals', headers={'Authorization': 'Bearer write-list-key'},
+                         json={'operations': [CREATE]})
+    assert queued.status_code == 202
+    assert client.get('/api/samples', headers={'Authorization': 'Bearer 5'}).status_code == 401

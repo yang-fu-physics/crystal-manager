@@ -32,10 +32,12 @@ APP_THREADS = 16  # 生产模式，长时间 AI 请求会占用工作线程
 TRUSTED_PROXY = None  # 仅在受控单层反代覆盖 X-Forwarded-For 后设置其固定 IP
 
 # 外部只读接口允许查询样品、下载附件和读取当前体系研究记录。用 secrets.token_urlsafe(32) 生成令牌，字符串空值表示关闭。
+# 可写成单个字符串或字符串列表；列表中每把令牌权限相同，便于新旧令牌并存。
 # 请求头使用 Authorization: Bearer <令牌>。
 READ_ONLY_API_TOKEN = ""
 
 # 独立读写令牌。另生成一个 secrets.token_urlsafe(32)，留空关闭。同只读令牌时仅有只读权限。
+# 可写成单个字符串或字符串列表；任一令牌与只读令牌相同即仅保留只读权限。
 # 除上述读取权限外，可提交样品方案。启用研究记录模块时也可提交记录方案。必须在网页登录后逐项确认才能写入。
 READ_WRITE_API_TOKEN = ""
 

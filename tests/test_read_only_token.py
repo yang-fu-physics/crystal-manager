@@ -178,7 +178,10 @@ def test_missing_or_empty_configuration_disables_tokens(app, monkeypatch, config
         assert models.get_sample('DENIED') is None
 
 
-@pytest.mark.parametrize('token', [42, True, ['invalid']])
+@pytest.mark.parametrize('token', [
+    42, True, b'sample-read-test-token', {'sample-read-test-token'},
+    {'token': 'sample-read-test-token'}, ['', '   ', 7],
+])
 def test_invalid_configuration_rejects_bearer_with_a_login(client, monkeypatch, token):
     monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', token, raising=False)
     for method in ('GET', 'POST'):

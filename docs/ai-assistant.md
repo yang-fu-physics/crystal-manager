@@ -38,7 +38,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 READ_ONLY_API_TOKEN = "粘贴刚生成的令牌"
 ```
 
-默认空值或旧配置缺少此项时，令牌访问关闭。更换令牌并重启后，旧令牌失效；设为空字符串并重启可关闭。
+默认空值或旧配置缺少此项时，令牌访问关闭。更换令牌并重启后，旧令牌失效；设为空字符串并重启可关闭。需要新旧令牌同时有效时，可写成字符串列表，例如 `READ_ONLY_API_TOKEN = ["旧令牌", "新令牌"]`，列表中每把令牌权限相同；若同一令牌同时配置在只读与读写两项中，须从两处均移除并重启才能彻底撤销（仅从只读列表移除会使其转为读写权限）。
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
@@ -84,7 +84,7 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
 
 ## 外部程序提交写入方案
 
-在服务器运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`，用新生成的值设置 `config.py` 中的 `READ_WRITE_API_TOKEN`，然后重启服务。不要复用登录密码、模型密钥或只读令牌。空值或未配置时关闭。两把令牌相同时仅有读取权限。读写令牌可单独启用。
+在服务器运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`，用新生成的值设置 `config.py` 中的 `READ_WRITE_API_TOKEN`，然后重启服务。不要复用登录密码、模型密钥或只读令牌。空值或未配置时关闭。两把令牌相同时仅有读取权限。读写令牌可单独启用。需要新旧读写令牌同时有效时，把 `READ_WRITE_API_TOKEN` 写成字符串列表，例如 `["旧令牌", "新令牌"]`；任一令牌与只读令牌相同即只保留只读权限。
 
 读写令牌具有上节列出的全部读取能力，另外允许 `POST /api/proposals`。外部 AI 或脚本直接提交结构化 JSON（或随研究记录提案以 `multipart/form-data` 上传 1–8 张独立插图），服务器无需调用模型。不能直接保存、删除、上传样品附件、合并、查看会话或待确认暂存插图、确认或撤销，即使同一请求附带登录 Cookie。
 

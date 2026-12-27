@@ -20,9 +20,9 @@
 | 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/families/rename`, `/api/families/parents/rename`, `/api/family-note` (`GET`/`PUT`/`DELETE`), `/api/family-note/history`, `/api/chat/*`（含 `/api/chat/proposal-images/*`）, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
 
 ### 令牌安全边界
-- 未配置、留空、纯空白或非字符串均视为关闭（`401`）。
-- 若 `READ_ONLY_API_TOKEN` 与 `READ_WRITE_API_TOKEN` 配置为**相同的值**，服务端强制维持只读权限（`POST /api/proposals` 返回 `403`）。
-- 修改或清空服务端 `config.py` 中的令牌并**重启服务**后，旧令牌失效并返回 `401`；此前已排队成功的待确认卡片仍在 30 分钟内可由网页操作者取消或等待自然过期。
+- 未配置、留空、纯空白，或既非字符串也非字符串列表（如数字、对象）均视为关闭（`401`）；列表中的非字符串或空白项被忽略。
+- 若 `READ_ONLY_API_TOKEN` 与 `READ_WRITE_API_TOKEN` 配置为**相同的值**（含列表中的某一项与只读令牌相同），服务端强制维持只读权限（`POST /api/proposals` 返回 `403`）。
+- 修改或清空服务端 `config.py` 中的令牌并**重启服务**后，旧令牌失效并返回 `401`（若同一令牌同时配置在只读与读写列表中，须从两处均移除并重启才能彻底撤销，仅从只读列表移除会使其保留读写权限）；此前已排队成功的待确认卡片仍在 30 分钟内可由网页操作者取消或等待自然过期。
 - 客户端发送 Bearer 请求时应强制使用 HTTPS 且**禁止自动跟随 HTTP 重定向**，防止 `Authorization` 请求头被转发至跨域地址。
 
 ---
