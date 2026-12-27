@@ -133,7 +133,10 @@ def check_login():
         supplied = authorization[1].encode('utf-8') if len(authorization) == 2 else b''
 
         def matches(key):
-            return any(compare_digest(supplied, item.encode('utf-8')) for item in api_token_values(key))
+            matched = False
+            for item in api_token_values(key):
+                matched |= compare_digest(supplied, item.encode('utf-8'))
+            return matched
 
         read_only = matches('READ_ONLY_API_TOKEN')
         read_write = matches('READ_WRITE_API_TOKEN')
