@@ -602,7 +602,7 @@ def test_pending_confirmed_and_expired_sample_attachment_proposals_backup_restor
     token = inbox['messages'][-1]['proposal']['token']
     expiry = inbox['messages'][-1]['proposal_expires']
 
-    # Pending staged attachments survive full + incremental backup and restore.
+    # Pending staged attachments survive full + incremental backup and restore while valid.
     backup.run_full_backup()
     pending_delta = Path(backup.run_backup())
     pending_files = backup_store / 'att-pending-files'
@@ -612,9 +612,17 @@ def test_pending_confirmed_and_expired_sample_attachment_proposals_backup_restor
     for att_id in att_ids:
         assert (pending_files / '_proposal_attachments' / f'{att_id}.bin').is_file()
 
-    # Expired staged attachments are excluded from backups (both DB rows and .bin files).
+    # Round 1 F3: restoring that SAME historical backup AFTER expiry purges expired staged rows & .bin files at restore time.
     real_time = backup.time.time
     monkeypatch.setattr(backup.time, 'time', lambda: expiry + 1)
+    late_files = backup_store / 'att-late-restore-files'
+    late_db = backup_store / 'att-late-restore.db'
+    backup.restore_backup(pending_delta.name, late_files, late_db)
+    assert rows(late_db, 'proposal_attachments') == []
+    for att_id in att_ids:
+        assert not (late_files / '_proposal_attachments' / f'{att_id}.bin').exists()
+
+    # Expired staged attachments are also excluded when creating new backups.
     backup.run_full_backup()
     exp_delta = Path(backup.run_backup())
     exp_files = backup_store / 'att-expired-files'

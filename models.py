@@ -183,6 +183,11 @@ has_pdf INTEGER DEFAULT 0,
         );
         CREATE INDEX IF NOT EXISTS proposal_attachments_message ON proposal_attachments(message_id);
 
+        CREATE TABLE IF NOT EXISTS pending_file_deletions (
+            relpath TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        );
+
     """)
 
     # Dynamic migration for other_files (backwards compatibility)
@@ -301,13 +306,48 @@ has_pdf INTEGER DEFAULT 0,
             (time.time(),),
         )
     live_staged_ids = {row[0] for row in cursor.execute('SELECT id FROM proposal_attachments').fetchall()}
+    pending_deletions = [row[0] for row in cursor.execute('SELECT relpath FROM pending_file_deletions').fetchall()]
+    referenced_relpaths = set()
+    upload_root = Path(config.UPLOAD_FOLDER).resolve()
+    if pending_deletions:
+        for tbl in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
+            for (fp,) in cursor.execute(f'SELECT filepath FROM {tbl}').fetchall():
+                try:
+                    resolved = Path(fp).resolve()
+                    if resolved.is_relative_to(upload_root):
+                        referenced_relpaths.add(resolved.relative_to(upload_root).as_posix())
+                        referenced_relpaths.add(
+                            resolved.with_name('thumb_' + resolved.name).relative_to(upload_root).as_posix()
+                        )
+                except (OSError, ValueError):
+                    pass
     conn.commit()
     conn.close()
-    staging_dir = Path(config.UPLOAD_FOLDER) / '_proposal_attachments'
+    staging_dir = upload_root / '_proposal_attachments'
     if staging_dir.is_dir():
         for entry in staging_dir.iterdir():
             if entry.is_file() and not entry.is_symlink() and (entry.suffix != '.bin' or entry.stem not in live_staged_ids):
-                entry.unlink(missing_ok=True)
+                try:
+                    entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    if pending_deletions:
+        removed_relpaths = []
+        for rel in pending_deletions:
+            if rel in referenced_relpaths:
+                removed_relpaths.append(rel)
+                continue
+            try:
+                target = (upload_root / rel).resolve()
+                if target != upload_root and target.is_relative_to(upload_root) and not target.is_symlink():
+                    target.unlink(missing_ok=True)
+                removed_relpaths.append(rel)
+            except OSError:
+                pass
+        if removed_relpaths:
+            with transaction() as clean_conn:
+                clean_conn.executemany('DELETE FROM pending_file_deletions WHERE relpath = ?',
+                                       [(r,) for r in removed_relpaths])
 
 
 def get_sample_subfolder(sample_id: str, subtype: str) -> str:

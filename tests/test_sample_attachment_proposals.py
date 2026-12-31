@@ -315,3 +315,166 @@ def test_sample_attachments_validation_errors_and_direct_upload_still_forbidden(
     })
     assert big_res.status_code == 400
     assert _staged_db_count() == 0 and _staged_disk_files() == []
+
+
+def test_round1_f1_interleaved_cleanup_does_not_delete_inflight_staging_files(app, client, monkeypatch):
+    import os
+    import time
+    import backup
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S-RACE'})
+
+    # Interleave both backup and chat_history sweeps right after disk staging and BEFORE append_review DB insert.
+    real_append_review = chat_history.append_review
+
+    def interleaved_append_review(*args, **kwargs):
+        backup.purge_expired_proposal_images()
+        chat_history.purge_expired_proposal_images()
+        return real_append_review(*args, **kwargs)
+
+    monkeypatch.setattr(chat_history, 'append_review', interleaved_append_review)
+    payload = json.dumps({'sample_attachments': {
+        'sample_id': 'S-RACE',
+        'items': [{'key': 'p1', 'collection': 'photos'}, {'key': 'd1', 'collection': 'data_files'}],
+    }})
+    queued = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': payload,
+        'p1': (BytesIO(_png_bytes()), 'race.png'),
+        'd1': (BytesIO(b'1,2\n'), 'race.dat'),
+    })
+    assert queued.status_code == 202
+    atts = queued.json['attachments']
+    # Freshly staged files survived the interleaved sweeps: preview 200 and confirm 200.
+    with client.get('/api/chat/proposal-attachments/' + atts[0]['id']) as preview:
+        assert preview.status_code == 200
+    tok = client.get('/api/chat/conversations/' + queued.json['conversation_id']).json['messages'][-1]['proposal']['token']
+    assert client.post('/api/chat/confirm', json={'token': tok}).status_code == 200
+
+    # Stale orphan file older than grace period IS swept during runtime cleanup.
+    stale_orphan = Path(test_config.UPLOAD_FOLDER) / '_proposal_attachments' / ('e' * 32 + '.bin')
+    stale_orphan.parent.mkdir(parents=True, exist_ok=True)
+    stale_orphan.write_bytes(b'old-orphan')
+    old_mtime = time.time() - (backup.ORPHAN_STAGING_GRACE_SECONDS + 30)
+    os.utime(stale_orphan, (old_mtime, old_mtime))
+    backup.purge_expired_proposal_images()
+    assert not stale_orphan.exists()
+
+
+def test_round1_f2_confirm_copy_and_commit_failures_leave_no_orphan_files(app, client, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+    import app as app_module
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S-FAIL'})
+    payload = json.dumps({'sample_attachments': {
+        'sample_id': 'S-FAIL',
+        'items': [{'key': 'p1', 'collection': 'photos'}, {'key': 'd1', 'collection': 'data_files'}],
+    }})
+
+    def sample_disk_files():
+        root = Path(test_config.UPLOAD_FOLDER) / 'S-FAIL'
+        if not root.exists():
+            return []
+        return [p for p in root.rglob('*') if p.is_file()]
+
+    # Case A: copyfile partially writes target file then raises OSError (e.g. ENOSPC).
+    q1 = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': payload,
+        'p1': (BytesIO(_png_bytes()), 'ok.png'),
+        'd1': (BytesIO(b'abcdef'), 'fail.dat'),
+    })
+    assert q1.status_code == 202
+    tok1 = client.get('/api/chat/conversations/' + q1.json['conversation_id']).json['messages'][-1]['proposal']['token']
+    real_copyfile = app_module.shutil.copyfile
+    calls = [0]
+
+    def failing_copyfile(src, dst):
+        calls[0] += 1
+        if calls[0] == 2:
+            Path(dst).write_bytes(b'partial')
+            raise OSError('disk full')
+        return real_copyfile(src, dst)
+
+    monkeypatch.setattr(app_module.shutil, 'copyfile', failing_copyfile)
+    assert client.post('/api/chat/confirm', json={'token': tok1}).status_code == 500
+    assert sample_disk_files() == []
+    assert _staged_db_count() == 2
+
+    # Case B: transaction commit itself fails after all files & thumbnails were copied.
+    monkeypatch.setattr(app_module.shutil, 'copyfile', real_copyfile)
+    real_tx = models.transaction
+
+    @contextmanager
+    def failing_commit_tx(conn=None):
+        with real_tx(conn) as tx:
+            yield tx
+            if conn is None:
+                raise sqlite3.OperationalError('database commit failed')
+
+    monkeypatch.setattr(models, 'transaction', failing_commit_tx)
+    assert client.post('/api/chat/confirm', json={'token': tok1}).status_code == 500
+    assert sample_disk_files() == []
+    monkeypatch.setattr(models, 'transaction', real_tx)
+    assert _staged_db_count() == 2
+
+
+def test_round1_f5_deferred_unlink_on_undo_logs_excludes_from_backup_and_retries(app, client, monkeypatch, caplog):
+    import logging
+    import backup
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S-LOCK'})
+    payload = json.dumps({'sample_attachments': {
+        'sample_id': 'S-LOCK',
+        'items': [{'key': 'p1', 'collection': 'photos'}],
+    }})
+    queued = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': payload,
+        'p1': (BytesIO(_png_bytes()), 'locked.png'),
+    })
+    assert queued.status_code == 202
+    tok = client.get('/api/chat/conversations/' + queued.json['conversation_id']).json['messages'][-1]['proposal']['token']
+    conf = client.post('/api/chat/confirm', json={'token': tok})
+    assert conf.status_code == 200
+    saved_photo = Path(models.get_sample('S-LOCK')['photos'][0]['filepath'])
+    saved_thumb = saved_photo.with_name('thumb_' + saved_photo.name)
+    assert saved_photo.is_file() and saved_thumb.is_file()
+
+    # Simulate Windows file lock during undo unlink.
+    real_unlink = Path.unlink
+
+    def locked_unlink(self, missing_ok=False):
+        if self in (saved_photo, saved_thumb):
+            raise PermissionError('file in use')
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, 'unlink', locked_unlink)
+    with caplog.at_level(logging.WARNING, logger='app'):
+        undone = client.post('/api/chat/undo', json={'token': conf.json['undo_token']})
+    assert undone.status_code == 200
+    assert any('Deferred attachment unlink after undo' in rec.message for rec in caplog.records)
+
+    # DB row removed, file still locked on disk, and queued in pending_file_deletions.
+    assert models.get_sample('S-LOCK')['photos'] == []
+    assert saved_photo.exists()
+    conn = models.get_db()
+    try:
+        queued_rows = [row[0] for row in conn.execute('SELECT relpath FROM pending_file_deletions').fetchall()]
+    finally:
+        conn.close()
+    assert len(queued_rows) == 2
+
+    # Release lock: periodic cleanup retries and removes both locked files and clears queue rows.
+    monkeypatch.setattr(Path, 'unlink', real_unlink)
+    backup.purge_expired_proposal_images()
+    assert not saved_photo.exists() and not saved_thumb.exists()
+    conn = models.get_db()
+    try:
+        assert conn.execute('SELECT count(*) FROM pending_file_deletions').fetchone()[0] == 0
+    finally:
+        conn.close()

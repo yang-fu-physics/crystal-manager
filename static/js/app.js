@@ -17,6 +17,7 @@ let selectionRequest = 0;
 let attachmentRequest = 0;
 const pendingAttachmentFlags = new Set();
 const pendingAttachmentClearedFlags = new Set();
+const userPrecheckedAttachmentFlags = new Set();
 let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
 let autoPhase = false;
@@ -1416,6 +1417,7 @@ async function selectSample(id, scrollToTop = true) {
         sampleETag = sampleVersion(resp);
         pendingAttachmentFlags.clear();
         pendingAttachmentClearedFlags.clear();
+        userPrecheckedAttachmentFlags.clear();
         originalData = JSON.parse(JSON.stringify(sample));
         fillForm(sample);
         showForm(t('form.editSampleTitle'), true, scrollToTop);
@@ -2113,13 +2115,19 @@ async function refreshAttachments(id, flag, clearedFlags = []) {
         const buttons = {has_edx: toggleEDX, has_xrd: toggleXRD, has_pdf: togglePDF};
         for (const key of pendingAttachmentFlags) {
             if (sample[key] !== original[key]) {
-                buttons[key].classList.add('active');
+                if (buttons[key].classList.contains('active')) {
+                    userPrecheckedAttachmentFlags.add(key);
+                } else {
+                    buttons[key].classList.add('active');
+                }
                 original[key] = sample[key];
             }
         }
         for (const key of pendingAttachmentClearedFlags) {
             if (sample[key] !== original[key]) {
-                buttons[key].classList.remove('active');
+                if (!userPrecheckedAttachmentFlags.delete(key)) {
+                    buttons[key].classList.remove('active');
+                }
                 original[key] = sample[key];
             }
         }

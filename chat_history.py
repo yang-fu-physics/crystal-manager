@@ -15,6 +15,7 @@ import models
 # Ordinary conversation IDs are UUID4. Reserve the nil UUID for the shared review queue.
 REVIEW_ID = '0' * 32
 PAGE_BATCHES = 5
+ORPHAN_STAGING_GRACE_SECONDS = 300
 
 
 def review_summary(conn, now):
@@ -164,16 +165,67 @@ def unlink_proposal_attachments(attachment_ids):
             pass
 
 
-def sweep_orphan_proposal_attachments(live_ids):
+def sweep_orphan_proposal_attachments(live_ids, *, now=None, grace_seconds=ORPHAN_STAGING_GRACE_SECONDS):
     staging_dir = Path(config.UPLOAD_FOLDER) / '_proposal_attachments'
     if not staging_dir.is_dir():
         return
+    cutoff = time.time() if now is None else now
     for entry in staging_dir.iterdir():
         if entry.is_file() and not entry.is_symlink() and (entry.suffix != '.bin' or entry.stem not in live_ids):
             try:
+                if grace_seconds > 0 and (cutoff - entry.stat().st_mtime) < grace_seconds:
+                    continue
                 entry.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def queue_file_deletions(relpaths):
+    if not relpaths:
+        return
+    now = config.get_local_now().isoformat()
+    with models.transaction() as conn:
+        conn.executemany(
+            'INSERT OR IGNORE INTO pending_file_deletions (relpath, created_at) VALUES (?, ?)',
+            [(rel, now) for rel in relpaths],
+        )
+
+
+def flush_pending_file_deletions():
+    upload_root = Path(config.UPLOAD_FOLDER).resolve()
+    with closing(models.get_db()) as conn:
+        rows = conn.execute('SELECT relpath FROM pending_file_deletions').fetchall()
+        if not rows:
+            return 0
+        referenced = set()
+        for table in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
+            for (fp,) in conn.execute(f'SELECT filepath FROM {table}').fetchall():
+                try:
+                    resolved = Path(fp).resolve()
+                    if resolved.is_relative_to(upload_root):
+                        rel = resolved.relative_to(upload_root).as_posix()
+                        referenced.add(rel)
+                        referenced.add(resolved.with_name('thumb_' + resolved.name).relative_to(upload_root).as_posix())
+                except (OSError, ValueError):
+                    pass
+    removed = []
+    for (rel,) in rows:
+        if rel in referenced:
+            removed.append(rel)
+            continue
+        try:
+            target = (upload_root / rel).resolve()
+            if target == upload_root or not target.is_relative_to(upload_root) or target.is_symlink():
+                removed.append(rel)
+                continue
+            target.unlink(missing_ok=True)
+            removed.append(rel)
+        except OSError:
+            pass
+    if removed:
+        with models.transaction() as conn:
+            conn.executemany('DELETE FROM pending_file_deletions WHERE relpath = ?', [(r,) for r in removed])
+    return len(removed)
 
 
 def model_messages(conversation, content):
@@ -260,7 +312,8 @@ def purge_expired_proposal_images(now=None):
         removed_attachments = cleanup_proposal_attachments(conn, now=now)
         live_ids = {row[0] for row in conn.execute('SELECT id FROM proposal_attachments').fetchall()}
     unlink_proposal_attachments(removed_attachments)
-    sweep_orphan_proposal_attachments(live_ids)
+    sweep_orphan_proposal_attachments(live_ids, now=now)
+    flush_pending_file_deletions()
     return removed_images + len(removed_attachments)
 
 

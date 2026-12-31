@@ -1119,90 +1119,89 @@ def confirm_sample_chat():
     conversation_id = message['conversation_id']
     committed_attachments_payload = None
     removed_staged_ids = []
-    with models.transaction() as conn:
-        chat_history.transition(message, 'pending', 'confirming', conn=conn)
-        proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
-        if proposal.get('kind') == 'family_note':
-            expected_ids = proposal.get('image_ids') or []
-            if expected_ids:
+    copied_paths = []
+    try:
+        with models.transaction() as conn:
+            chat_history.transition(message, 'pending', 'confirming', conn=conn)
+            proposal, current = ai_chat.confirmed_change(data.get('token'), conversation_id, conn=conn)
+            if proposal.get('kind') == 'family_note':
+                expected_ids = proposal.get('image_ids') or []
+                if expected_ids:
+                    staged_rows = conn.execute(
+                        'SELECT id, family, mime, data FROM proposal_images WHERE message_id = ?',
+                        (message['id'],),
+                    ).fetchall()
+                    by_id = {row['id']: row for row in staged_rows}
+                    if set(by_id) != set(expected_ids) or any(row['family'] != proposal['family'] for row in staged_rows):
+                        raise Conflict('待确认的研究记录插图已失效，请重新提交方案')
+                    for image_id in expected_ids:
+                        row = by_id[image_id]
+                        if conn.execute('SELECT 1 FROM family_images WHERE id=?', (image_id,)).fetchone():
+                            raise Conflict('图片已存在，请重新提交方案')
+                        conn.execute(
+                            'INSERT INTO family_images(id, family, mime, data) VALUES(?, ?, ?, ?)',
+                            (row['id'], proposal['family'], row['mime'], row['data']),
+                        )
+                note = family_notes.save(conn, current, proposal['content'], 'ai', proposal['operation'])
+                undo = ai_chat.signer('crystal-chat-undo').dumps(dict(
+                    id=uuid.uuid4().hex, kind='family_note', conversation_id=conversation_id,
+                    family=note['family'], version=note['version'], before=current['id']))
+                revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
+                chat_history.cleanup_proposal_images(conn)
+                return _with_server_epoch(jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision))
+            if proposal.get('kind') == 'sample_attachments':
+                expected_items = proposal.get('attachments') or []
+                if not expected_items:
+                    raise Conflict('待确认的样品附件已失效，请重新提交方案')
                 staged_rows = conn.execute(
-                    'SELECT id, family, mime, data FROM proposal_images WHERE message_id = ?',
+                    'SELECT id, sample_id, collection, filename, mime, size, is_image '
+                    'FROM proposal_attachments WHERE message_id = ?',
                     (message['id'],),
                 ).fetchall()
                 by_id = {row['id']: row for row in staged_rows}
-                if set(by_id) != set(expected_ids) or any(row['family'] != proposal['family'] for row in staged_rows):
-                    raise Conflict('待确认的研究记录插图已失效，请重新提交方案')
-                for image_id in expected_ids:
-                    row = by_id[image_id]
-                    if conn.execute('SELECT 1 FROM family_images WHERE id=?', (image_id,)).fetchone():
-                        raise Conflict('图片已存在，请重新提交方案')
-                    conn.execute(
-                        'INSERT INTO family_images(id, family, mime, data) VALUES(?, ?, ?, ?)',
-                        (row['id'], proposal['family'], row['mime'], row['data']),
-                    )
-            note = family_notes.save(conn, current, proposal['content'], 'ai', proposal['operation'])
-            undo = ai_chat.signer('crystal-chat-undo').dumps(dict(
-                id=uuid.uuid4().hex, kind='family_note', conversation_id=conversation_id,
-                family=note['family'], version=note['version'], before=current['id']))
-            revision = chat_history.transition(message, 'confirming', 'saved', undo_token=undo, conn=conn)
-            chat_history.cleanup_proposal_images(conn)
-            return _with_server_epoch(jsonify(note=note, undo_token=undo, conversation_id=conversation_id, conversation_version=revision))
-        if proposal.get('kind') == 'sample_attachments':
-            expected_items = proposal.get('attachments') or []
-            if not expected_items:
-                raise Conflict('待确认的样品附件已失效，请重新提交方案')
-            staged_rows = conn.execute(
-                'SELECT id, sample_id, collection, filename, mime, size, is_image '
-                'FROM proposal_attachments WHERE message_id = ?',
-                (message['id'],),
-            ).fetchall()
-            by_id = {row['id']: row for row in staged_rows}
-            expected_ids = [item['id'] for item in expected_items]
-            if (set(by_id) != set(expected_ids)
-                    or any(by_id[item['id']]['sample_id'] != proposal['sample_id']
-                           or by_id[item['id']]['collection'] != item['collection']
-                           or by_id[item['id']]['filename'] != item['filename']
-                           for item in expected_items)):
-                raise Conflict('待确认的样品附件已失效，请重新提交方案')
-            staging_root = Path(config.UPLOAD_FOLDER).resolve() / '_proposal_attachments'
-            staged_paths = {}
-            for item in expected_items:
-                sp = chat_history.proposal_attachment_path(item['id']).resolve()
-                if sp.parent != staging_root or not sp.is_file() or sp.is_symlink():
+                expected_ids = [item['id'] for item in expected_items]
+                if (set(by_id) != set(expected_ids)
+                        or any(by_id[item['id']]['sample_id'] != proposal['sample_id']
+                               or by_id[item['id']]['collection'] != item['collection']
+                               or by_id[item['id']]['filename'] != item['filename']
+                               for item in expected_items)):
                     raise Conflict('待确认的样品附件已失效，请重新提交方案')
-                staged_paths[item['id']] = sp
-            copied_paths = []
-            committed = []
-            flags_before = {
-                'has_xrd': int(bool(current.get('has_xrd'))),
-                'has_edx': int(bool(current.get('has_edx'))),
-                'has_pdf': int(bool(current.get('has_pdf'))),
-            }
-            adders = {
-                'photos': models.add_photo,
-                'edx_images': models.add_edx_image,
-                'xrd_images': models.add_xrd_image,
-                'data_files': models.add_data_file,
-                'other_files': models.add_other_file,
-            }
-            try:
+                staging_root = Path(config.UPLOAD_FOLDER).resolve() / '_proposal_attachments'
+                staged_paths = {}
+                for item in expected_items:
+                    sp = chat_history.proposal_attachment_path(item['id']).resolve()
+                    if sp.parent != staging_root or not sp.is_file() or sp.is_symlink():
+                        raise Conflict('待确认的样品附件已失效，请重新提交方案')
+                    staged_paths[item['id']] = sp
+                committed = []
+                flags_before = {
+                    'has_xrd': int(bool(current.get('has_xrd'))),
+                    'has_edx': int(bool(current.get('has_edx'))),
+                    'has_pdf': int(bool(current.get('has_pdf'))),
+                }
+                adders = {
+                    'photos': models.add_photo,
+                    'edx_images': models.add_edx_image,
+                    'xrd_images': models.add_xrd_image,
+                    'data_files': models.add_data_file,
+                    'other_files': models.add_other_file,
+                }
                 for item in expected_items:
                     collection = item['collection']
                     filename = item['filename']
                     folder = models.get_sample_subfolder(proposal['sample_id'], SAMPLE_ATTACHMENT_SUBFOLDERS[collection])
                     safe_name = f'{uuid.uuid4().hex}{_safe_disk_extension(filename)}'
                     dest = Path(folder) / safe_name
+                    copied_paths.append(dest)
                     shutil.copyfile(staged_paths[item['id']], dest)
                     if os.name == 'posix':
                         os.chmod(dest, 0o600)
-                    copied_paths.append(dest)
                     if collection in SAMPLE_ATTACHMENT_THUMBNAIL_COLLECTIONS:
-                        _create_thumbnail(str(dest))
                         thumb = dest.with_name('thumb_' + dest.name)
-                        if thumb.exists():
-                            if os.name == 'posix':
-                                os.chmod(thumb, 0o600)
-                            copied_paths.append(thumb)
+                        copied_paths.append(thumb)
+                        _create_thumbnail(str(dest))
+                        if thumb.exists() and os.name == 'posix':
+                            os.chmod(thumb, 0o600)
                     att_id = adders[collection](proposal['sample_id'], filename, os.path.abspath(str(dest)), conn=conn)
                     committed.append({
                         **item,
@@ -1249,21 +1248,24 @@ def confirm_sample_chat():
                     conversation_id=conversation_id,
                     conversation_version=revision,
                 )
-            except Exception:
-                for path in copied_paths:
-                    path.unlink(missing_ok=True)
-                raise
-        else:
-            values = {'id': proposal['sample_id'], **proposal['changes']}
-            creating = proposal['operation'] == 'create'
-            if creating:
-                result = models.create_sample(values, conn=conn)
             else:
-                result = models.update_sample(proposal['sample_id'], {**ai_chat.stored_record(current), **values},
-                                              expected_sample=current, conn=conn)
-            result['undo_token'] = ai_chat.undo_token(current, result, conversation_id)
-            result['conversation_version'] = chat_history.transition(
-                message, 'confirming', 'saved', undo_token=result['undo_token'], conn=conn)
+                values = {'id': proposal['sample_id'], **proposal['changes']}
+                creating = proposal['operation'] == 'create'
+                if creating:
+                    result = models.create_sample(values, conn=conn)
+                else:
+                    result = models.update_sample(proposal['sample_id'], {**ai_chat.stored_record(current), **values},
+                                                  expected_sample=current, conn=conn)
+                result['undo_token'] = ai_chat.undo_token(current, result, conversation_id)
+                result['conversation_version'] = chat_history.transition(
+                    message, 'confirming', 'saved', undo_token=result['undo_token'], conn=conn)
+    except Exception:
+        for path in copied_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     if committed_attachments_payload is not None:
         chat_history.unlink_proposal_attachments(removed_staged_ids)
         return _with_server_epoch(jsonify(committed_attachments_payload))
@@ -1357,19 +1359,24 @@ def undo_sample_chat():
     except models.SampleChangedError as exc:
         raise Conflict(str(exc)) from exc
     if undone_attachments_payload is not None:
+        upload_root = Path(config.UPLOAD_FOLDER).resolve()
+        deferred_relpaths = []
         for fp in attachment_paths_to_remove:
             resolved = _attachment_path(fp)
             if resolved is not None:
-                try:
-                    resolved.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                candidates = [resolved]
                 thumb = resolved.with_name('thumb_' + resolved.name)
-                if thumb.parent == resolved.parent and not thumb.is_symlink():
+                if thumb.parent == resolved.parent and not thumb.is_symlink() and thumb.exists():
+                    candidates.append(thumb)
+                for candidate in candidates:
                     try:
-                        thumb.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                        candidate.unlink(missing_ok=True)
+                    except OSError as exc:
+                        rel = candidate.relative_to(upload_root).as_posix()
+                        app.logger.warning('Deferred attachment unlink after undo (%s): %s', type(exc).__name__, rel)
+                        deferred_relpaths.append(rel)
+        if deferred_relpaths:
+            chat_history.queue_file_deletions(deferred_relpaths)
         return _with_server_epoch(jsonify(undone_attachments_payload))
     if before is None or (not before['sintering_end'] and current['sintering_end']):
         result['todo_synced'], result['todo_msg'] = todo_integration.remove_sample_todo(sample_id, models)
