@@ -15,6 +15,7 @@ import models
 # Ordinary conversation IDs are UUID4. Reserve the nil UUID for the shared review queue.
 REVIEW_ID = '0' * 32
 PAGE_BATCHES = 5
+ORPHAN_STAGING_GRACE_SECONDS = 300
 
 
 def review_summary(conn, now):
@@ -152,6 +153,81 @@ def image_path(image_id):
     return Path(config.UPLOAD_FOLDER) / '_chat_images' / (image_id + '.jpg')
 
 
+def proposal_attachment_path(attachment_id):
+    return Path(config.UPLOAD_FOLDER) / '_proposal_attachments' / (attachment_id + '.bin')
+
+
+def unlink_proposal_attachments(attachment_ids):
+    for attachment_id in attachment_ids:
+        try:
+            proposal_attachment_path(attachment_id).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def sweep_orphan_proposal_attachments(live_ids, *, now=None, grace_seconds=ORPHAN_STAGING_GRACE_SECONDS):
+    staging_dir = Path(config.UPLOAD_FOLDER) / '_proposal_attachments'
+    if not staging_dir.is_dir():
+        return
+    cutoff = time.time() if now is None else now
+    for entry in staging_dir.iterdir():
+        if entry.is_file() and not entry.is_symlink() and (entry.suffix != '.bin' or entry.stem not in live_ids):
+            try:
+                if grace_seconds > 0 and (cutoff - entry.stat().st_mtime) < grace_seconds:
+                    continue
+                entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def queue_file_deletions(relpaths):
+    if not relpaths:
+        return
+    now = config.get_local_now().isoformat()
+    with models.transaction() as conn:
+        conn.executemany(
+            'INSERT OR IGNORE INTO pending_file_deletions (relpath, created_at) VALUES (?, ?)',
+            [(rel, now) for rel in relpaths],
+        )
+
+
+def flush_pending_file_deletions():
+    upload_root = Path(config.UPLOAD_FOLDER).resolve()
+    with closing(models.get_db()) as conn:
+        rows = conn.execute('SELECT relpath FROM pending_file_deletions').fetchall()
+        if not rows:
+            return 0
+        referenced = set()
+        for table in ('photos', 'edx_images', 'xrd_images', 'data_files', 'other_files'):
+            for (fp,) in conn.execute(f'SELECT filepath FROM {table}').fetchall():
+                try:
+                    resolved = Path(fp).resolve()
+                    if resolved.is_relative_to(upload_root):
+                        rel = resolved.relative_to(upload_root).as_posix()
+                        referenced.add(rel)
+                        referenced.add(resolved.with_name('thumb_' + resolved.name).relative_to(upload_root).as_posix())
+                except (OSError, ValueError):
+                    pass
+    removed = []
+    for (rel,) in rows:
+        if rel in referenced:
+            removed.append(rel)
+            continue
+        try:
+            target = (upload_root / rel).resolve()
+            if target == upload_root or not target.is_relative_to(upload_root) or target.is_symlink():
+                removed.append(rel)
+                continue
+            target.unlink(missing_ok=True)
+            removed.append(rel)
+        except OSError:
+            pass
+    if removed:
+        with models.transaction() as conn:
+            conn.executemany('DELETE FROM pending_file_deletions WHERE relpath = ?', [(r,) for r in removed])
+    return len(removed)
+
+
 def model_messages(conversation, content):
     """Keep full UI history, but send only the recent context within the API budget."""
     history = [{'role': 'user', 'content': content}]
@@ -213,9 +289,32 @@ def cleanup_proposal_images(conn, now=None):
     return deleted
 
 
+def cleanup_proposal_attachments(conn, now=None):
+    cutoff = time.time() if now is None else now
+    if conn.execute('SELECT 1 FROM proposal_attachments LIMIT 1').fetchone() is None:
+        return []
+    rows = conn.execute(
+        "SELECT id FROM proposal_attachments WHERE EXISTS ("
+        "SELECT 1 FROM chat_messages m WHERE m.id = proposal_attachments.message_id "
+        "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
+        (cutoff,),
+    ).fetchall()
+    if not rows:
+        return []
+    ids = [row['id'] for row in rows]
+    conn.executemany('DELETE FROM proposal_attachments WHERE id = ?', [(item,) for item in ids])
+    return ids
+
+
 def purge_expired_proposal_images(now=None):
     with models.transaction() as conn:
-        return cleanup_proposal_images(conn, now=now)
+        removed_images = cleanup_proposal_images(conn, now=now)
+        removed_attachments = cleanup_proposal_attachments(conn, now=now)
+        live_ids = {row[0] for row in conn.execute('SELECT id FROM proposal_attachments').fetchall()}
+    unlink_proposal_attachments(removed_attachments)
+    sweep_orphan_proposal_attachments(live_ids, now=now)
+    flush_pending_file_deletions()
+    return removed_images + len(removed_attachments)
 
 
 def get_proposal_image(image_id):
@@ -234,19 +333,43 @@ def get_proposal_image(image_id):
     return dict(row)
 
 
-def append_review(title, proposals, proposal_images=()):
+def get_proposal_attachment(attachment_id):
+    if not isinstance(attachment_id, str) or len(attachment_id) != 32 or any(c not in '0123456789abcdef' for c in attachment_id):
+        raise NotFound('附件不存在或已失效')
+    now = time.time()
+    with closing(models.get_db()) as conn:
+        row = conn.execute(
+            "SELECT p.id, p.sample_id, p.collection, p.filename, p.mime, p.size, p.is_image, "
+            "m.state, m.proposal_expires "
+            "FROM proposal_attachments p JOIN chat_messages m ON m.id = p.message_id WHERE p.id = ?",
+            (attachment_id,),
+        ).fetchone()
+    if row is None:
+        raise NotFound('附件不存在或已失效')
+    if row['state'] != 'pending' or row['proposal_expires'] is None or row['proposal_expires'] <= now:
+        purge_expired_proposal_images(now=now)
+        raise NotFound('附件不存在或已失效')
+    return dict(row)
+
+
+def append_review(title, proposals, proposal_images=(), proposal_attachments=()):
     now = config.get_local_now().isoformat()
     with models.transaction() as conn:
         cleanup_proposal_images(conn)
+        removed_attachments = cleanup_proposal_attachments(conn)
         conn.execute(
             "INSERT INTO chat_conversations (id, title, created_at, updated_at, revision) VALUES (?, ?, ?, ?, 1) "
             "ON CONFLICT(id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at",
             (REVIEW_ID, 'External API · 修改审核', now, now))
-        return _insert_turn(conn, REVIEW_ID, title, {'reply': '', 'proposals': proposals}, (), now,
-                            proposal_images=proposal_images)
+        message_id = _insert_turn(
+            conn, REVIEW_ID, title, {'reply': '', 'proposals': proposals}, (), now,
+            proposal_images=proposal_images, proposal_attachments=proposal_attachments,
+        )
+    unlink_proposal_attachments(removed_attachments)
+    return message_id
 
 
-def _insert_turn(conn, conversation_id, content, result, images, now, *, proposal_images=()):
+def _insert_turn(conn, conversation_id, content, result, images, now, *, proposal_images=(), proposal_attachments=()):
     message_id = uuid.uuid4().hex
     conn.execute('INSERT INTO chat_messages (id, conversation_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
                  (message_id, conversation_id, 'user', content, now))
@@ -268,6 +391,14 @@ def _insert_turn(conn, conversation_id, content, result, images, now, *, proposa
                 [(img['id'], card_id, img['family'], img['filename'], img['mime'], img['data'])
                  for img in proposal_images],
             )
+        if index == 0 and proposal_attachments:
+            conn.executemany(
+                'INSERT INTO proposal_attachments (id, message_id, sample_id, collection, filename, mime, size, is_image) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [(att['id'], card_id, att['sample_id'], att['collection'], att['filename'],
+                  att['mime'], att['size'], int(bool(att['is_image'])))
+                 for att in proposal_attachments],
+            )
     return message_id
 
 
@@ -287,8 +418,10 @@ def get_action(token, undo=False):
 
 def transition(message, expected, state, *, undo_token=None, outcome='', conn=None):
     """Atomically claim/finalize a card so two devices cannot apply it twice."""
-    with models.transaction(conn) as conn:
-        updated = conn.execute(
+    owns_conn = conn is None
+    removed_attachments = []
+    with models.transaction(conn) as tx:
+        updated = tx.execute(
             'UPDATE chat_messages SET state = ?, undo_token = COALESCE(?, undo_token), '
             'undo_expires = CASE WHEN ? IS NOT NULL THEN ? ELSE undo_expires END, outcome = ? '
             'WHERE id = ? AND state = ?',
@@ -296,16 +429,19 @@ def transition(message, expected, state, *, undo_token=None, outcome='', conn=No
         if updated.rowcount != 1:
             raise Conflict('此操作已处理或被后续消息替代，请重新加载会话')
         if state in ('cancelled', 'superseded', 'failed'):
-            cleanup_proposal_images(conn)
+            cleanup_proposal_images(tx)
+            removed_attachments = cleanup_proposal_attachments(tx)
         updated_at = config.get_local_now().isoformat()
-        conn.execute('UPDATE chat_conversations SET revision = revision + 1, updated_at = ? WHERE id = ?',
-                     (updated_at, message['conversation_id']))
-        revision = conn.execute('SELECT revision FROM chat_conversations WHERE id = ?',
-                                (message['conversation_id'],)).fetchone()['revision']
+        tx.execute('UPDATE chat_conversations SET revision = revision + 1, updated_at = ? WHERE id = ?',
+                   (updated_at, message['conversation_id']))
+        revision = tx.execute('SELECT revision FROM chat_conversations WHERE id = ?',
+                              (message['conversation_id'],)).fetchone()['revision']
         version = {'revision': revision, 'updated_at': updated_at}
         if message['conversation_id'] == REVIEW_ID:
-            version.update(review_summary(conn, time.time()))
-        return version
+            version.update(review_summary(tx, time.time()))
+    if owns_conn and removed_attachments:
+        unlink_proposal_attachments(removed_attachments)
+    return version
 
 
 def record_outcome(message, state, outcome):

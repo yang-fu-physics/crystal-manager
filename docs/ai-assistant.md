@@ -86,7 +86,7 @@ curl --fail 'https://your-domain.example/api/samples/H041/attachments/data_files
 
 在服务器运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"`，用新生成的值设置 `config.py` 中的 `READ_WRITE_API_TOKEN`，然后重启服务。不要复用登录密码、模型密钥或只读令牌。空值或未配置时关闭。两把令牌相同时仅有读取权限。读写令牌可单独启用。需要新旧读写令牌同时有效时，把 `READ_WRITE_API_TOKEN` 写成字符串列表，例如 `["旧令牌", "新令牌"]`；任一令牌与只读令牌相同即只保留只读权限。
 
-读写令牌具有上节列出的全部读取能力，另外允许 `POST /api/proposals`。外部 AI 或脚本直接提交结构化 JSON（或随研究记录提案以 `multipart/form-data` 上传 1–8 张独立插图），服务器无需调用模型。不能直接保存、删除、上传样品附件、合并、查看会话或待确认暂存插图、确认或撤销，即使同一请求附带登录 Cookie。
+读写令牌具有上节列出的全部读取能力，另外允许 `POST /api/proposals`。外部 AI 或脚本直接提交结构化 JSON（或以 `multipart/form-data` 提交附带 1–8 张独立插图的研究记录提案，或为已有样品追加 1–10 个附件的 `sample_attachments` 提案），服务器无需调用模型。不能直接保存、删除、直传样品附件端点、触发 EDX 识别、合并、查看会话或待确认暂存文件、确认或撤销，即使同一请求附带登录 Cookie。
 
 ### 样品
 
@@ -124,6 +124,23 @@ curl 'https://your-domain.example/api/proposals' \
 ```
 
 服务端验证并重编码每张图片、分配全新 32 位随机 ID 并将 `upload://<字段名>` 替换为 `/api/family-note/images/<id>`，先存入暂存表 `proposal_images`。在网页置顶审核卡片中，已登录操作者可通过 `/api/chat/proposal-images/<id>` 预览全部待上传插图；确认保存时插图与正文在同一事务内原子写入 `family_images` 和 `family_versions` 并清理暂存副本；取消或 30 分钟过期后自动清理。确认前外部令牌无法下载暂存插图。
+
+### 样品附件
+
+外部程序也可以通过 `POST /api/proposals` 的 `multipart/form-data` 为**已保存的样品**提交追加附件提案（仅追加，不删除已有附件，也不自动触发 EDX 识别）：
+
+- 文本字段 `payload` 为 UTF-8 JSON：`{"sample_attachments":{"sample_id":"H042","items":[{"key":"f1","collection":"photos"},{"key":"f2","collection":"data_files"}]}}`。
+- 每批 1–10 个文件，单个文件 ≤ 25 MB、整笔请求 ≤ 100 MB；`collection` 支持全部 5 个附件区（`photos`、`xrd_images`、`edx_images`、`data_files`、`other_files`），其中 `photos` 与 `edx_images` 校验为有效栅格图片（PNG / JPEG / WebP / GIF / BMP / TIFF，≤ 3200 万像素）。
+- 待确认文件先保存在上传目录的 `_proposal_attachments` 暂存区并记录在 `proposal_attachments` 表，仅已登录网页操作者可在审核卡片通过 `/api/chat/proposal-attachments/<id>` 预览或下载（外部令牌访问返回 `403`）。
+- 网页点击「确认保存」后才写入目标样品目录并登记数据库（同步更新 `has_xrd` / `has_edx` / `has_pdf` 标记并生成缩略图）；30 分钟内支持一键撤销（删除本批刚写入的附件并回滚由本批首次置位的标记；若对应 EDX 图片已完成识别或部分附件已被删除则拒绝撤销）。取消、确认或过期后暂存文件自动清理；备份与恢复同样包含未过期的暂存附件并自动排除已过期暂存文件。
+
+```bash
+curl 'https://your-domain.example/api/proposals' \
+  -H "Authorization: Bearer $CRYSTAL_WRITE_TOKEN" \
+  -F 'payload={"sample_attachments":{"sample_id":"H042","items":[{"key":"f1","collection":"photos"},{"key":"f2","collection":"data_files"}]}}' \
+  -F 'f1=@crystal.jpg' \
+  -F 'f2=@ppms.dat'
+```
 
 ### 人工审核
 
@@ -237,6 +254,7 @@ curl 'https://your-domain.example/api/proposals' \
 | `DELETE /api/chat/conversations/<id>` | 按 JSON 中的 `revision` 校验版本，删除共享会话、卡片和聊天上传图片，需登录。外部审核会话不可删除 |
 | `GET /api/chat/images/<id>` | 读取已保存的聊天图片 JPEG 副本，需登录 |
 | `GET /api/chat/proposal-images/<id>` | 预览待确认外部研究记录提案中的暂存插图（仅限登录网页且未过期） |
+| `GET /api/chat/proposal-attachments/<id>` | 预览或下载待确认外部样品附件提案中的暂存文件（仅限登录网页且未过期） |
 | `POST /api/chat` | 提交会话编号、版本及本次用户消息。图片使用 multipart 的 `images` 字段。设置 `Accept: application/x-ndjson` 可接收流式回复 |
 | `POST /api/chat/cancel` | 持久取消待确认方案，不写样品 |
 | `POST /api/chat/confirm` | 需登录；校验签名、会话、有效期和样品版本后保存 |

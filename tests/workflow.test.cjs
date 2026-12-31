@@ -1931,3 +1931,259 @@ test('concurrent cancel from another tab triggers review page reload and prevent
     cCTimer[1].fn();
     assert.match(el('#aiChatConversations').selectedOptions[0].textContent, /待确认 0/);
 });
+
+test('sample_attachments review card previews staged files, refreshes open sample on confirm/undo, and drops links on expiry', async t => {
+    const dom = new JSDOM(fs.readFileSync('templates/index.html', 'utf8'), {
+        url: 'https://example.test/', runScripts: 'outside-only', pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    t.after(() => w.close());
+    await new Promise(resolve => w.addEventListener('load', resolve));
+    w.matchMedia = () => ({matches: false, addEventListener() {}});
+    for (const file of ['markdown-it.umd.min', 'markdown-it-dollarmath.umd.min', 'katex.min']) {
+        w.eval(fs.readFileSync('static/js/vendor/' + file + '.js', 'utf8'));
+    }
+    const el = s => w.document.querySelector(s);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    const imgId = 'a'.repeat(32);
+    const datId = 'b'.repeat(32);
+    let nowMs = 1_700_000_000_000;
+    const timers = new Map();
+    let nextId = 1;
+    w.Date.now = () => nowMs;
+    w.setTimeout = (fn, delay) => {
+        const id = nextId++;
+        timers.set(id, {fn, delay});
+        return id;
+    };
+    w.clearTimeout = id => { timers.delete(id); };
+
+    const t0 = nowMs / 1000;
+    let sampleState = {
+        id: 'H050', target_product: 'FeSe', is_successful: 2, has_electric: 0, has_magnetic: 0,
+        has_specific_heat: 0, has_xrd: 0, has_edx: 0, has_pdf: 0, growth_process: '', growth_process_en: '',
+        element_ratios: [], actual_masses: [], notes: 'orig', results: '', results_en: '',
+        sintering_start: '', sintering_duration: null, sintering_end: '', growth_method: '', actual_product: '',
+        family: 'FeSe', parent_compound: '', dopants: null, tags: [], updated_at: '2026-12-31T10:00:00',
+        photos: [], xrd_images: [], edx_images: [], data_files: [], other_files: [],
+    };
+    let sampleVer = '"v1"';
+    const reviewConv = {
+        id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-31T10:00:00',
+        external_review: true, pending_count: 2, pending_count_at: t0, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'H050', created_at: '2026-12-31T10:00:00', images: []},
+            {
+                id: 'att1', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal_expires: t0 + 1800,
+                proposal: {
+                    kind: 'sample_attachments', operation: 'attach', sample_id: 'H050', token: 'tok-att1',
+                    attachments: [
+                        {id: imgId, key: 'p1', collection: 'photos', filename: 'crystal.png', mime: 'image/png', size: 2048, is_image: true},
+                        {id: datId, key: 'o1', collection: 'other_files', filename: 'report.pdf', mime: 'application/octet-stream', size: 4096, is_image: false},
+                    ],
+                },
+            },
+            {
+                id: 'att2', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal_expires: t0 + 30,
+                proposal: {
+                    kind: 'sample_attachments', operation: 'attach', sample_id: 'H050', token: 'tok-att2',
+                    attachments: [
+                        {id: 'c'.repeat(32), key: 'p2', collection: 'photos', filename: 'expiring.png', mime: 'image/png', size: 1024, is_image: true},
+                    ],
+                },
+            },
+        ],
+    };
+
+    w.fetch = async (url, options = {}) => {
+        const headers = new w.Headers({'X-Server-Epoch': String(nowMs / 1000), 'X-Sample-Version': sampleVer});
+        if (url === '/api/chat/conversations') {
+            return {ok: true, headers, json: async () => [{...reviewConv, messages: undefined}]};
+        }
+        if (url.startsWith('/api/chat/conversations/')) {
+            return {ok: true, headers, json: async () => structuredClone(reviewConv)};
+        }
+        if (url === '/api/samples/H050') {
+            return {ok: true, headers, json: async () => structuredClone(sampleState)};
+        }
+        if (url.startsWith('/api/samples')) {
+            return {ok: true, headers, json: async () => [structuredClone(sampleState)]};
+        }
+        if (url === '/api/chat/confirm' && options.method === 'POST') {
+            sampleState = {
+                ...sampleState,
+                has_pdf: 1,
+                photos: [{id: 11, filename: 'crystal.png', filepath: '/uploads/H050/photos/x.png'}],
+                other_files: [{id: 22, filename: 'report.pdf', filepath: '/uploads/H050/others/y.pdf'}],
+            };
+            sampleVer = '"v2"';
+            return {ok: true, headers, json: async () => ({
+                sample_id: 'H050',
+                flags_set: ['has_pdf'],
+                attachments: [
+                    {id: imgId, collection: 'photos', attachment_id: 11},
+                    {id: datId, collection: 'other_files', attachment_id: 22},
+                ],
+                undo_token: 'undo-att1',
+                conversation_version: {revision: 3, updated_at: '2026-12-31T10:01:00', external_review: true, pending_count: 1, pending_count_at: nowMs / 1000},
+            })};
+        }
+        if (url === '/api/chat/undo' && options.method === 'POST') {
+            sampleState = {...sampleState, has_pdf: 0, photos: [], other_files: []};
+            sampleVer = '"v3"';
+            return {ok: true, headers, json: async () => ({
+                sample_id: 'H050',
+                flags_cleared: ['has_pdf'],
+                conversation_version: {revision: 5, updated_at: '2026-12-31T10:02:00', external_review: true, pending_count: 1, pending_count_at: nowMs / 1000},
+            })};
+        }
+        return {ok: true, headers, json: async () => []};
+    };
+
+    w.localStorage.setItem('crystal-chat-conversation', reviewId);
+    w.eval(['app', 'markdown', 'journal', 'chat'].map(file => fs.readFileSync('static/js/' + file + '.js', 'utf8')).join('\n')
+        + '\nwindow.__selectSample = selectSample; window.__notes = notesFieldInput;');
+    await w.__selectSample('H050');
+    // User has unsaved draft text in notes while confirming attachments.
+    w.__notes.value = 'unsaved local note';
+    await tick();
+
+    // Pending card renders inline thumbnail for PNG and download link for PDF.
+    const card1 = el('[data-message-id="att1"]');
+    assert.ok(card1.querySelector(`img[src="/api/chat/proposal-attachments/${imgId}"]`));
+    assert.ok(card1.querySelector(`a[href="/api/chat/proposal-attachments/${datId}?download=1"]`));
+
+    // Confirm card 1 -> updates card to committed attachment URLs, refreshes open sample PDF toggle, preserves unsaved note!
+    card1.querySelector('.ai-chat-primary').click();
+    await tick();
+    await tick();
+    await tick();
+    const savedCard1 = el('[data-message-id="att1"]');
+    assert.ok(savedCard1.querySelector('a[href="/api/samples/H050/attachments/photos/11"]'));
+    assert.ok(savedCard1.querySelector('a[href="/api/samples/H050/attachments/other_files/22"]'));
+    assert.equal(el('#togglePDF').classList.contains('active'), true);
+    assert.equal(w.__notes.value, 'unsaved local note');
+
+    // Undo card 1 (two-step) -> clears has_pdf on open sample while preserving unsaved note, removes links from card.
+    const undoBtn = [...savedCard1.querySelectorAll('button')].find(b => !b.hidden && b.textContent.includes('撤销'));
+    undoBtn.click();
+    undoBtn.click();
+    await tick();
+    await tick();
+    await tick();
+    const undoneCard1 = el('[data-message-id="att1"]');
+    assert.equal(undoneCard1.querySelectorAll('a').length, 0);
+    assert.equal(el('#togglePDF').classList.contains('active'), false);
+    assert.equal(w.__notes.value, 'unsaved local note');
+
+    // Card 2 expires -> removes staged <img> preview and disables confirm.
+    const att2Timer = [...timers.entries()].find(([, entry]) => entry.delay === 30000);
+    assert.ok(att2Timer);
+    nowMs += 31_000;
+    att2Timer[1].fn();
+    const expiredCard2 = el('[data-message-id="att2"]');
+    assert.equal(expiredCard2.querySelectorAll('img').length, 0);
+    assert.equal(expiredCard2.querySelectorAll('a').length, 0);
+    assert.equal(expiredCard2.querySelector('.ai-chat-primary').disabled, true);
+});
+
+test('undoing confirmed attachment preserves measurement flag pre-checked by user before confirm', async t => {
+    const dom = new JSDOM(fs.readFileSync('templates/index.html', 'utf8'), {
+        url: 'https://example.test/', runScripts: 'outside-only', pretendToBeVisual: true,
+    });
+    const w = dom.window;
+    t.after(() => w.close());
+    await new Promise(resolve => w.addEventListener('load', resolve));
+    w.matchMedia = () => ({matches: false, addEventListener() {}});
+    for (const file of ['markdown-it.umd.min', 'markdown-it-dollarmath.umd.min', 'katex.min']) {
+        w.eval(fs.readFileSync('static/js/vendor/' + file + '.js', 'utf8'));
+    }
+    const el = s => w.document.querySelector(s);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const reviewId = '0'.repeat(32);
+    const pdfId = 'd'.repeat(32);
+    const t0 = 1_700_000_000;
+    w.Date.now = () => t0 * 1000;
+
+    let sampleState = {
+        id: 'H051', target_product: 'FeSe', is_successful: 2, has_electric: 0, has_magnetic: 0,
+        has_specific_heat: 0, has_xrd: 0, has_edx: 0, has_pdf: 0, growth_process: '', growth_process_en: '',
+        element_ratios: [], actual_masses: [], notes: '', results: '', results_en: '',
+        sintering_start: '', sintering_duration: null, sintering_end: '', growth_method: '', actual_product: '',
+        family: 'FeSe', parent_compound: '', dopants: null, tags: [], updated_at: '2026-12-31T10:00:00',
+        photos: [], xrd_images: [], edx_images: [], data_files: [], other_files: [],
+    };
+    let sampleVer = '"v1"';
+    const reviewConv = {
+        id: reviewId, title: 'External API · 修改审核', revision: 1, updated_at: '2026-12-31T10:00:00',
+        external_review: true, pending_count: 1, pending_count_at: t0, batch_id: 'b1', newer: null, older: null,
+        messages: [
+            {id: 'b1', role: 'user', content: 'H051', created_at: '2026-12-31T10:00:00', images: []},
+            {
+                id: 'att-pre', role: 'assistant', content: '', state: 'pending', can_confirm: true, can_undo: false,
+                proposal_expires: t0 + 1800,
+                proposal: {
+                    kind: 'sample_attachments', operation: 'attach', sample_id: 'H051', token: 'tok-pre',
+                    attachments: [
+                        {id: pdfId, key: 'o1', collection: 'other_files', filename: 'paper.pdf', mime: 'application/octet-stream', size: 1024, is_image: false},
+                    ],
+                },
+            },
+        ],
+    };
+    w.fetch = async (url, options = {}) => {
+        const headers = new w.Headers({'X-Server-Epoch': String(t0), 'X-Sample-Version': sampleVer});
+        if (url === '/api/chat/conversations') return {ok: true, headers, json: async () => [{...reviewConv, messages: undefined}]};
+        if (url.startsWith('/api/chat/conversations/')) return {ok: true, headers, json: async () => structuredClone(reviewConv)};
+        if (url === '/api/samples/H051') return {ok: true, headers, json: async () => structuredClone(sampleState)};
+        if (url.startsWith('/api/samples')) return {ok: true, headers, json: async () => [structuredClone(sampleState)]};
+        if (url === '/api/chat/confirm' && options.method === 'POST') {
+            sampleState = {...sampleState, has_pdf: 1, other_files: [{id: 31, filename: 'paper.pdf', filepath: '/uploads/H051/others/p.pdf'}]};
+            sampleVer = '"v2"';
+            return {ok: true, headers, json: async () => ({
+                sample_id: 'H051', flags_set: ['has_pdf'],
+                attachments: [{id: pdfId, collection: 'other_files', attachment_id: 31}],
+                undo_token: 'undo-pre',
+                conversation_version: {revision: 3, updated_at: '2026-12-31T10:01:00', external_review: true, pending_count: 0, pending_count_at: t0},
+            })};
+        }
+        if (url === '/api/chat/undo' && options.method === 'POST') {
+            sampleState = {...sampleState, has_pdf: 0, other_files: []};
+            sampleVer = '"v3"';
+            return {ok: true, headers, json: async () => ({
+                sample_id: 'H051', flags_cleared: ['has_pdf'],
+                conversation_version: {revision: 5, updated_at: '2026-12-31T10:02:00', external_review: true, pending_count: 0, pending_count_at: t0},
+            })};
+        }
+        return {ok: true, headers, json: async () => []};
+    };
+
+    w.localStorage.setItem('crystal-chat-conversation', reviewId);
+    w.eval(['app', 'markdown', 'journal', 'chat'].map(file => fs.readFileSync('static/js/' + file + '.js', 'utf8')).join('\n')
+        + '\nwindow.__selectSample = selectSample;');
+    await w.__selectSample('H051');
+    await tick();
+
+    // User manually toggles PDF ON (unsaved draft) BEFORE confirming the PDF attachment proposal.
+    el('#togglePDF').classList.add('active');
+    assert.equal(el('#togglePDF').classList.contains('active'), true);
+
+    // Confirm PDF attachment -> stays active.
+    el('[data-message-id="att-pre"] .ai-chat-primary').click();
+    await tick();
+    await tick();
+    await tick();
+    assert.equal(el('#togglePDF').classList.contains('active'), true);
+
+    // Undo PDF attachment -> MUST preserve the user's pre-checked PDF toggle!
+    const undoBtn = [...el('[data-message-id="att-pre"]').querySelectorAll('button')].find(b => !b.hidden && b.textContent.includes('撤销'));
+    undoBtn.click();
+    undoBtn.click();
+    await tick();
+    await tick();
+    await tick();
+    assert.equal(el('#togglePDF').classList.contains('active'), true);
+});

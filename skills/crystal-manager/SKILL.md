@@ -7,9 +7,10 @@ description: >-
   (.dat, CSV, PDF, XRD/EDX/photos) and current family journal images; listing
   families and reading Markdown family research journals; and submitting
   operator-confirmed write proposals (POST /api/proposals) for creating/updating
-  samples or writing/editing family research journals (including uploading 1-8
-  standalone journal illustrations). Use whenever the user asks to query crystal
-  growth samples, download experimental attachments or journal figures, organize
+  samples, attaching 1-10 files/images to existing samples, or writing/editing
+  family research journals (including uploading 1-8 standalone journal
+  illustrations). Use whenever the user asks to query crystal growth samples,
+  download or upload experimental attachments or journal figures, organize
   or classify sample families and dopants, draft or update family research
   journals with or without figures, or prepare sample updates via the Crystal
   Manager API.
@@ -35,11 +36,11 @@ description: >-
 | :--- | :--- | :--- |
 | `CRYSTAL_MANAGER_URL` | 服务根地址（默认强制 `https://`，不含末尾 `/`），例如 `https://your-domain.example` | 必填（仅可信本地调试可显式传 `--allow-http`） |
 | `CRYSTAL_READ_TOKEN`（或 `CRYSTAL_READ_TOKEN_FILE`） | 只读令牌（对应服务端 `READ_ONLY_API_TOKEN`） | `GET`/`HEAD`：样品列表/筛选、单样品详情、附件原件下载、体系列表、当前体系研究记录及当前正文引用的研究记录插图 |
-| `CRYSTAL_WRITE_TOKEN`（或 `CRYSTAL_WRITE_TOKEN_FILE`） | 独立读写令牌（对应服务端 `READ_WRITE_API_TOKEN`） | 以上全部只读接口 **+ `POST /api/proposals`**（仅提交待审核提案，含研究记录独立插图） |
+| `CRYSTAL_WRITE_TOKEN`（或 `CRYSTAL_WRITE_TOKEN_FILE`） | 独立读写令牌（对应服务端 `READ_WRITE_API_TOKEN`） | 以上全部只读接口 **+ `POST /api/proposals`**（含样品元数据、研究记录及独立插图、已有样品附件追加提案） |
 
 **安全与权限铁律**：
 - **禁止自动跟随 HTTP 重定向**，且默认强制 HTTPS，防止 `Authorization` 请求头因重定向或明文传输泄露。
-- **严禁操作（均返回 `403`）**：直接写/删样品、直接写/删体系研究记录、读取研究记录历史版本、读取待审核暂存插图（`/api/chat/proposal-images/*`）、体系或母体重命名/合并（`POST /api/families/rename`、`POST /api/families/parents/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX、上传样品附件（即使附带网页 Cookie 也一样 `403`）。仅当前研究记录正文中引用的独立插图允许令牌下载；历史版本独有插图返回 `404`。
+- **严禁操作（均返回 `403`）**：直接写/删样品、直接上传或删除样品附件（`/api/samples/<id>/photos|xrd|edx|datafiles|otherfiles`）、触发 EDX AI 识别、直接写/删体系研究记录、读取研究记录历史版本、读取待审核暂存插图或暂存附件（`/api/chat/proposal-images/*`、`/api/chat/proposal-attachments/*`）、体系或母体重命名/合并（`POST /api/families/rename`、`POST /api/families/parents/rename`）、代为确认或撤销卡片、查看聊天会话、导出 CSV/Word/PPTX（即使附带网页 Cookie 也一样 `403`）。仅当前研究记录正文中引用的独立插图允许令牌下载；历史版本独有插图返回 `404`。
 - 若服务端把 `READ_WRITE_API_TOKEN` 设成了与 `READ_ONLY_API_TOKEN` 相同的值（含列表中的某一项），服务端强制维持只读权限，不会升级。
 - 遇到 `403` 或超出令牌权限的需求，**明确引导用户在网页端操作**，切勿绕过。
 
@@ -72,6 +73,13 @@ python3 scripts/crystal_api.py propose --file ./proposal.json
 
 # 6. 提交附带独立插图的研究记录提案（new_text 中写 ![说明](upload://fig1)，通过 --image 绑定 1-8 张静态 PNG/JPEG/WebP）
 python3 scripts/crystal_api.py propose --file ./journal_proposal.json --image fig1=./phase_diagram.png
+
+# 7. 为已有样品提交附件上传提案（1-10 个文件，单文件 <=25 MB，支持全部 5 个附件区，网页确认后写入）
+python3 scripts/crystal_api.py propose-attachments DEMO-001 \
+  --attach photos=./crystal.jpg \
+  --attach xrd_images=./xrd.png \
+  --attach data_files=./ppms.dat \
+  --attach other_files=./report.pdf
 ```
 
 ---
@@ -80,7 +88,7 @@ python3 scripts/crystal_api.py propose --file ./journal_proposal.json --image fi
 
 完整 Schema 与边界见 [references/api-and-limits.md](./references/api-and-limits.md)：
 
-1. **载荷二选一**：`POST /api/proposals` 顶层键只能是 `{"operations": [...]}` **或** `{"family_note": {...}}`，禁止混发或附带多余顶层键。
+1. **载荷三选一**：`POST /api/proposals` 顶层键只能是 `{"operations": [...]}`、`{"family_note": {...}}` **或** `{"sample_attachments": {...}}`，禁止混发或附带多余顶层键。
 2. **样品批处理限制**：每批 **1–10 个不重复 `sample_id`**；校验原子生效（任一项无效整批拒绝，不追加审核批次）；每项键严格为 `{"operation", "sample_id", "changes"}`，且 `update` 至少改变 1 个字段。
 3. **202 ≠ 已写入 & 30 分钟过期**：成功返回 `HTTP 202`（`state: "pending"`, `saved: false`, `review_url: "/#review=..."`）。每次提交会在置顶的「外部 AI · 修改审核」中追加一批，保留完整 `review_url` 以定位该批次。新批次不覆盖旧卡片，但所有待确认卡 **30 分钟后过期**。
 4. **分类三态与上限**：
@@ -97,6 +105,9 @@ python3 scripts/crystal_api.py propose --file ./journal_proposal.json --image fi
    - `operation` ∈ `create`（仅空正文）、`append`（自动分段）、`replace`（`old_text` 必须字面唯一匹配 1 次）、`rewrite`（整篇重写）。
    - 最终正文 ≤ **100,000** 字符且必须发生变化；Markdown 中用 `[[精确样品编号]]` 链接样品、`$...$`/`$$...$$` 写公式、`- [ ]` 写只读任务，禁用原始 HTML。
    - **独立插图上传**：`family_note` 支持以 `multipart/form-data`（`payload` JSON + 1–8 个文件字段）随提案上传静态 PNG / JPEG / WebP（单张 ≤ 12 MB、≤ 1200 万像素，整笔 ≤ 100 MB）；正文用字面 ASCII 的 `![说明](upload://<key>)`（或引用式 `[ref]: upload://<key>`，不支持转义/HTML 实体编码）引用对应文件字段名，服务端统一解析校验、自动重编码并替换为随机 32 位图片 ID。图片先暂存供网页审核预览，确认后随正文原子落库，取消或过期自动清理。修改正文时保留已有 `/api/family-note/images/<id>` 引用，严禁编造或跨体系引用图片 ID。
+7. **已有样品附件上传（`sample_attachments`）约束**：
+   - 仅支持给**已保存的样品**追加附件（新建样品须先在网页确认保存后再提交附件）；支持全部 5 个区（`photos`、`xrd_images`、`edx_images`、`data_files`、`other_files`），不开放删除或触发 EDX 识别。
+   - 必须通过 `multipart/form-data` 提交 `payload` JSON `{"sample_attachments": {"sample_id": "<编号>", "items": [{"key": "...", "collection": "..."}]}}` 与对应的 **1–10 个**文件字段（非空、单文件 ≤ **25 MB**、整笔 ≤ **100 MB**）；`photos` 和 `edx_images` 校验为有效栅格图片（PNG/JPEG/WebP/GIF/BMP/TIFF，≤ 3200 万像素）。文件先暂存供网页审核卡片预览/下载，确认后才写入样品目录并生成缩略图/更新标记，30 分钟内支持撤销。
 
 ---
 

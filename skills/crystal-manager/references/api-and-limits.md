@@ -16,8 +16,8 @@
 | `GET` / `HEAD` | `/api/families` | 允许 | 允许 | 返回全部体系（含 0 样品但有研究记录的体系）：`[{"name", "count", "version"}]` |
 | `GET` / `HEAD` | `/api/families/<family_name>` | 允许 | 允许 | 返回体系当前研究记录 `content` 及版本元数据（支持含 `/` 的体系名，需 URL 编码）；无记录的已知体系返回 `content: ""`, `id: null`；未知体系返回 `404` |
 | `GET` / `HEAD` | `/api/family-note/images/<image_id>` | 允许 | 允许 | 下载当前体系研究记录正文中引用的独立插图（`Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`）；未确认暂存图或仅存于历史版本的插图返回 `404` |
-| `POST` | `/api/proposals` | `403` | **允许** | 提交待网页人工确认的样品或研究记录方案（支持 JSON，或附带 1–8 张独立插图的 `multipart/form-data`）；返回 **`HTTP 202`** + 相对 `review_url` |
-| 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/families/rename`, `/api/families/parents/rename`, `/api/family-note` (`GET`/`PUT`/`DELETE`), `/api/family-note/history`, `/api/chat/*`（含 `/api/chat/proposal-images/*`）, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
+| `POST` | `/api/proposals` | `403` | **允许** | 提交待网页人工确认的样品、研究记录或样品附件方案（支持 JSON，研究记录附带 1–8 张独立插图或已有样品附带 1–10 个附件的 `multipart/form-data`）；返回 **`HTTP 202`** + 相对 `review_url` |
+| 任意 | `/api/samples` (`POST`/`PUT`/`DELETE`), `/api/samples/<id>/(photos\|xrd\|edx\|datafiles\|otherfiles)`, `/api/edx/<id>/recognize`, `/api/families/rename`, `/api/families/parents/rename`, `/api/family-note` (`GET`/`PUT`/`DELETE`), `/api/family-note/history`, `/api/chat/*`（含 `/api/chat/proposal-images/*` 与 `/api/chat/proposal-attachments/*`）, `/api/samples/export*`, `/uploads/*` | `403` | `403` | **仅限网页登录操作**；携带 Bearer 请求头时即便同时带有网页登录 Cookie，依然按令牌限权返回 `403` |
 
 ### 令牌安全边界
 - 未配置、留空、纯空白，或既非字符串也非字符串列表（如数字、对象）均视为关闭（`401`）；列表中的非字符串或空白项被忽略。
@@ -55,12 +55,13 @@
 - **`application/json`**：请求体必须是 JSON 对象，顶层键**严格二选一**：
   1. `{"operations": [ ... ]}`（1–10 项样品新建/修改）
   2. `{"family_note": { ... }}`（单份体系研究记录纯文本或仅引用该体系已有插图的修改）
-- **`multipart/form-data`（仅限附带独立插图的 `family_note` 提案）**：
-  - 必须且仅包含一个文本表单字段 `payload`（UTF-8 JSON 字符串 `{"family_note": {...}}`，≤ 500 KB）；
-  - 以及 **1–8 个**图片文件字段，字段名 `<key>` 匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（不能为 `payload`，不可重复），且与 `family_note.new_text` 中的 `upload://<key>` 占位符**严格一一对应**；
-  - 仅支持静态 **PNG / JPEG / WebP**，单张 ≤ **12 MB**、≤ **1200 万像素**，整笔请求 ≤ **100 MB**。
+- **`multipart/form-data`**：
+  - 必须且仅包含一个文本表单字段 `payload`（UTF-8 JSON 字符串，≤ 500 KB），顶层键只能是 `family_note` **或** `sample_attachments`：
+    1. **附带独立插图的研究记录提案（`{"family_note": {...}}`）**：1–8 个图片文件字段，字段名 `<key>` 匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（不能为 `payload`，不可重复），与 `family_note.new_text` 中的 `upload://<key>` 一一对应；仅支持静态 **PNG / JPEG / WebP**，单张 ≤ **12 MB**、≤ **1200 万像素**。
+    2. **已有样品追加附件提案（`{"sample_attachments": {"sample_id": "...", "items": [...]}}`）**：1–10 个文件字段，字段名 `<key>` 与 `items[].key` 严格一一对应；单个文件非空且 ≤ **25 MB**；`photos`/`edx_images` 校验为有效栅格图片（PNG / JPEG / WebP / GIF / BMP / TIFF，≤ **3200 万像素**）。
+  - 整笔请求 ≤ **100 MB**。
 
-禁止同时包含 `operations` 与 `family_note`、附带多余顶层键，或通过 multipart 提交样品 `operations`（均返回 `400`）。
+禁止混发 `operations`、`family_note`、`sample_attachments`、附带多余顶层键、以 JSON 提交 `sample_attachments` 或以 multipart 提交 `operations`（均返回 `400`）。
 
 ### 成功响应（`HTTP 202 Accepted`）
 ```json
@@ -83,7 +84,7 @@
   ]
 }
 ```
-- `images` 字段仅在本次提交附带了新插图时返回；其中的 `id` 由服务端随机分配，且在网页人工确认前**不会**写入 `family_images`（确认前调用 `GET /api/family-note/images/<id>` 返回 `404`）。
+- `images` 字段仅在本次提交附带了新研究记录插图时返回；`attachments` 字段仅在提交 `sample_attachments` 时返回（包含每项的 `key`、`id`、`collection`、`filename`、`mime`、`size`、`is_image`）；文件在网页人工确认前**不会**正式写入样品目录或 `family_images`。
 - `Cache-Control: no-store`，绝不返回 `proposal.token` 或 `undo_token`。
 - 所有新提交共享一个置顶审核会话。每次提交的 `batch_id` 独立，不会覆盖其他待确认卡片。请使用返回的完整 `review_url`，仅凭 `conversation_id` 无法定位到该批次。
 - 卡片签名有效期 **30 分钟（1800 秒）**；确认后撤销有效期同样为 **30 分钟**。取消或过期后，暂存插图会自动清理。
@@ -175,13 +176,30 @@
 
 ---
 
+## 5.5 已有样品追加附件 `sample_attachments` Schema 与硬性限制
+
+必须以 `multipart/form-data` 提交，`payload` JSON 仅允许 `{"sample_attachments": {"sample_id": "...", "items": [...]}}`：
+
+| 字段 | 规则 |
+| :--- | :--- |
+| `sample_id` | 必须为已保存样品的精确编号（不存在返回 `404`；新建样品须先在网页确认保存后再传附件） |
+| `items` | 数组，长度 **1–10**；每项严格含 `{"key": "<字段名>", "collection": "<分区>"}` |
+| `items[].key` | 匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（不可为 `payload`，不可重复），必须与 multipart 文件字段名严格一一对应 |
+| `items[].collection` | 仅允许 `photos`、`xrd_images`、`edx_images`、`data_files`、`other_files` |
+
+- **文件限制**：每个文件非空且 ≤ **25 MB**，整笔 multipart ≤ **100 MB**；`photos` 和 `edx_images` 校验为有效栅格图片（PNG / JPEG / WebP / GIF / BMP / TIFF，≤ 3200 万像素）；`xrd_images`、`data_files`、`other_files` 允许非图片原始数据/PDF 等附件并保留原文件内容。
+- **暂存与审核**：待确认文件存于暂存目录 `_proposal_attachments` 并由 `proposal_attachments` 索引；仅登录网页操作者在审核卡片可通过 `/api/chat/proposal-attachments/<id>` 预览图片或下载文件（外部令牌访问返回 `403`）。
+- **确认与撤销**：点击「确认保存」后才写入样品对应子目录、生成缩略图、登记附件表并同步 `has_xrd` / `has_edx` / `has_pdf` 标记；30 分钟内支持撤销（移除本批新增附件并仅在无同类残留时回滚由本批首次置位的标记；若对应 EDX 图像已被识别或部分附件已被删除则撤销返回 `409`）。取消、确认或过期后暂存文件自动清理。
+
+---
+
 ## 6. 常见 HTTP 错误码与处理方式
 
 | 状态码 | 常见原因 | 处理方式 |
 | :---: | :--- | :--- |
-| `400` | 未知字段、空变更、超过批次/字符/标签/图片数量或大小像素上限、动态图/损坏图、`upload://<key>` 与上传文件字段名不匹配、写入 `family="unclassified"`、`parent_compound="unclassified"` 或 `parent_compound=null`、引用无效或跨体系插图 ID、元素符号无效、`replace` 的 `old_text` 匹配 0 次或多次、混合提交 `operations` 与 `family_note`、multipart 提交 `operations` | 修正载荷或图片文件后重试；`replace` 不唯一时补充前后文行 |
+| `400` | 未知字段、空变更、超过批次/字符/标签/图片或附件数量与大小像素上限、空文件、动态图/损坏图、`photos`/`edx_images` 上传非图片、`upload://<key>` 或 `items[].key` 与上传文件字段名不匹配、写入 `family="unclassified"`、`parent_compound="unclassified"` 或 `parent_compound=null`、引用无效或跨体系插图 ID、元素符号无效、`replace` 的 `old_text` 匹配 0 次或多次、混合提交多种顶层键、以 JSON 提交 `sample_attachments` 或以 multipart 提交 `operations` | 修正载荷或上传文件后重试；`replace` 不唯一时补充前后文行 |
 | `401` | 令牌缺失、错误、已轮换或未在服务端 `config.py` 启用；或调用 `POST /api/proposals` 未带 Bearer 头 | 检查令牌配置与环境变量，切勿在回复中输出密钥 |
-| `403` | 用只读令牌（或与只读相同的读写令牌）调 `POST /api/proposals`；或尝试直接写库、删除、重命名或合并体系及母体、查看历史版本、读取暂存预览图（`/api/chat/proposal-images/*`）、上传样品附件、代为确认 | 确认读写令牌与只读令牌不同；超出权限的操作引导用户到网页端执行 |
+| `403` | 用只读令牌（或与只读相同的读写令牌）调 `POST /api/proposals`；或尝试直接写库、删除、直传样品附件接口、触发 EDX 识别、重命名或合并体系及母体、查看历史版本、读取暂存预览文件（`/api/chat/proposal-images/*`、`/api/chat/proposal-attachments/*`）、代为确认 | 确认读写令牌与只读令牌不同；样品附件须通过 `POST /api/proposals` 提交审核，其他超出权限的操作引导用户到网页端执行 |
 | `404` | 样品不存在、附件类别/ID 不匹配、附件文件缺失、研究记录插图不存在/未确认/仅存于历史版本、或体系不存在（无样品且无记录） | 先检索核对编号/体系名或当前研究记录正文；写研究记录前须先让该体系至少有一个已确认保存的样品 |
 | `409` | `create` 样品编号已存在；或 `family_note` 的 `version` 已过期 / `create` 时体系已有正文 | 重新读取最新样品或 `GET /api/families/<name>` 刷新 `version` 后重新构造提案 |
 | `413` | 整笔 multipart 请求超过服务端 100 MB 上限 | 压缩图片或拆分为多次提交 |

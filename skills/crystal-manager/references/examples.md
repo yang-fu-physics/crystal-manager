@@ -306,6 +306,31 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
 
 ---
 
+### 3.6 为已有样品提交附件上传提案（`sample_attachments`，1–10 个文件）
+
+使用内置 Python CLI（推荐，自动构造 `payload` JSON 与 multipart 请求）：
+```bash
+python3 scripts/crystal_api.py propose-attachments DEMO-001 \
+  --attach photos=./crystal.jpg \
+  --attach xrd_images=./xrd_pattern.png \
+  --attach edx_images=./edx_map.png \
+  --attach data_files=./ppms_rt.dat \
+  --attach other_files=./characterization.pdf
+```
+
+或使用 `curl` 直接提交 `multipart/form-data`：
+```bash
+curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
+  -H "Authorization: Bearer $CRYSTAL_WRITE_TOKEN" \
+  -F 'payload={"sample_attachments":{"sample_id":"DEMO-001","items":[{"key":"f1","collection":"photos"},{"key":"f2","collection":"data_files"}]}}' \
+  -F 'f1=@crystal.jpg' \
+  -F 'f2=@ppms_rt.dat'
+```
+
+成功响应（`HTTP 202`）会返回 `attachments` 列表与 `review_url`。文件先暂存供已登录网页操作者在审核卡片中预览图片或下载原件，点击「确认保存」后才写入样品目录并生成缩略图/更新测量标记，30 分钟内支持撤销；取消或过期后暂存文件自动清理。
+
+---
+
 ## 4. 标准端到端工作流：大批量历史样品归类 + 生成体系研究记录
 
 1. **只读全量扫描与命名对齐**：
@@ -332,7 +357,7 @@ curl --fail -X POST "$CRYSTAL_MANAGER_URL/api/proposals" \
 - **`HTTP 400 方案没有改变任何字段`**：某条 `update` 提交值与数据库原值相同；先剔除无变化项。
 - **`HTTP 400 待替换原文必须唯一匹配`**：`replace` 的 `old_text` 在当前正文出现 0 次或 ≥2 次；扩大上下文再提交。
 - **`HTTP 400` 图片占位符或上传文件校验失败**：确认 `multipart/form-data` 仅含一个 `payload` 字段和 1–8 张静态 PNG/JPEG/WebP（每张 ≤ 12 MB、≤ 1200 万像素），且每个文件字段名与 `family_note.new_text` 中的 `upload://<key>` 一一对应。
-- **`HTTP 403 读写令牌仅允许...`**：调用了外部令牌禁止的端点（如删除、体系或母体合并/重命名、历史版本、读取未确认暂存插图 `/api/chat/proposal-images/*`、上传样品附件、直接写库）。母体改名与合并（`POST /api/families/parents/rename`）仅限网页「材料体系管理」中的「管理母体」。
+- **`HTTP 403 读写令牌仅允许...`**：调用了外部令牌禁止的端点（如删除、直传样品附件端点、触发 EDX 识别、体系或母体合并/重命名、历史版本、读取未确认暂存文件 `/api/chat/proposal-images/*` 或 `/api/chat/proposal-attachments/*`、直接写库）。上传样品附件请改用 `POST /api/proposals`（`sample_attachments`）；母体改名与合并（`POST /api/families/parents/rename`）仅限网页「材料体系管理」中的「管理母体」。
 - **`HTTP 403 只读令牌仅允许...`**：使用了只读令牌，或服务端 `READ_WRITE_API_TOKEN` 与 `READ_ONLY_API_TOKEN` 相同。
 - **`HTTP 404` 研究记录插图不可用**：外部令牌仅允许下载当前研究记录正文中已引用的正式插图；未确认提案中的暂存图或已从最新正文移除的历史版本插图均返回 `404`。
 - **`HTTP 409 请先读取该体系最新研究记录并提供 version`**：缺少或过期的 `family_note.version`；重新调用 `GET /api/families/<name>` 后重试。

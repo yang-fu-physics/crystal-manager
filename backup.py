@@ -20,40 +20,138 @@ logger = logging.getLogger("crystal.backup")
 MANIFEST_PATH = os.path.join(config.BACKUP_FOLDER, "manifest.json")
 TIMESTAMP_FMT = "%Y-%m-%d_%H-%M-%S_%f"
 PROPOSAL_CLEANUP_INTERVAL_SECONDS = 300
+ORPHAN_STAGING_GRACE_SECONDS = 300
 _backup_mutex = threading.Lock()
 
 
 def _purge_expired_proposal_images_conn(conn, now=None):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "proposal_images" not in tables or "chat_messages" not in tables:
-        return 0
-    if conn.execute("SELECT 1 FROM proposal_images LIMIT 1").fetchone() is None:
-        return 0
+    if "chat_messages" not in tables:
+        return 0, []
     cutoff = time.time() if now is None else now
-    deleted = conn.execute(
-        "DELETE FROM proposal_images WHERE EXISTS ("
-        "SELECT 1 FROM chat_messages m WHERE m.id = proposal_images.message_id "
-        "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
-        (cutoff,),
-    ).rowcount
-    if deleted and conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+    deleted_images = 0
+    if "proposal_images" in tables and conn.execute("SELECT 1 FROM proposal_images LIMIT 1").fetchone() is not None:
+        deleted_images = conn.execute(
+            "DELETE FROM proposal_images WHERE EXISTS ("
+            "SELECT 1 FROM chat_messages m WHERE m.id = proposal_images.message_id "
+            "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
+            (cutoff,),
+        ).rowcount
+    deleted_att_ids = []
+    if "proposal_attachments" in tables and conn.execute("SELECT 1 FROM proposal_attachments LIMIT 1").fetchone() is not None:
+        rows = conn.execute(
+            "SELECT id FROM proposal_attachments WHERE EXISTS ("
+            "SELECT 1 FROM chat_messages m WHERE m.id = proposal_attachments.message_id "
+            "AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))",
+            (cutoff,),
+        ).fetchall()
+        if rows:
+            deleted_att_ids = [row[0] for row in rows]
+            conn.executemany("DELETE FROM proposal_attachments WHERE id = ?", [(item,) for item in deleted_att_ids])
+    if (deleted_images or deleted_att_ids) and conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
         conn.execute("PRAGMA incremental_vacuum").fetchall()
-    return deleted
+    return deleted_images + len(deleted_att_ids), deleted_att_ids
+
+
+def _active_proposal_attachment_relpaths(database):
+    with closing(sqlite3.connect(database)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "proposal_attachments" not in tables:
+            return set()
+        return {f"_proposal_attachments/{row[0]}.bin"
+                for row in conn.execute("SELECT id FROM proposal_attachments").fetchall()}
+
+
+def _pending_deletion_relpaths(database):
+    with closing(sqlite3.connect(database)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "pending_file_deletions" not in tables:
+            return set()
+        return {row[0] for row in conn.execute("SELECT relpath FROM pending_file_deletions").fetchall()}
+
+
+def _flush_pending_deletions(target, upload_root):
+    upload_root = Path(upload_root).resolve()
+    with closing(sqlite3.connect(target)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "pending_file_deletions" not in tables:
+            return 0
+        rows = conn.execute("SELECT relpath FROM pending_file_deletions").fetchall()
+        if not rows:
+            return 0
+        referenced = set()
+        for table in ("photos", "edx_images", "xrd_images", "data_files", "other_files"):
+            if table not in tables:
+                continue
+            for (fp,) in conn.execute(f"SELECT filepath FROM {table}").fetchall():
+                try:
+                    resolved = Path(fp).resolve()
+                    if resolved.is_relative_to(upload_root):
+                        rel = resolved.relative_to(upload_root).as_posix()
+                        referenced.add(rel)
+                        referenced.add(resolved.with_name("thumb_" + resolved.name).relative_to(upload_root).as_posix())
+                except (OSError, ValueError):
+                    pass
+    removed = []
+    for (rel,) in rows:
+        if rel in referenced:
+            removed.append(rel)
+            continue
+        try:
+            file_target = _relative_path(upload_root, rel)
+            if not file_target.is_symlink():
+                file_target.unlink(missing_ok=True)
+            removed.append(rel)
+        except (OSError, ValueError):
+            pass
+    if removed:
+        with closing(sqlite3.connect(target)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany("DELETE FROM pending_file_deletions WHERE relpath = ?", [(r,) for r in removed])
+    return len(removed)
 
 
 def purge_expired_proposal_images(database=None, now=None):
     target = getattr(config, "DATABASE_PATH", None) if database is None else database
     if not target or not os.path.exists(target):
         return 0
+    cutoff = time.time() if now is None else now
+    live_att_ids = None
     with closing(sqlite3.connect(target)) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "proposal_images" not in tables or "chat_messages" not in tables:
+        if "chat_messages" not in tables:
             return 0
-        if conn.execute("SELECT 1 FROM proposal_images LIMIT 1").fetchone() is None:
-            return 0
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            return _purge_expired_proposal_images_conn(conn, now=now)
+        has_images = "proposal_images" in tables and conn.execute("SELECT 1 FROM proposal_images LIMIT 1").fetchone() is not None
+        has_atts = "proposal_attachments" in tables and conn.execute("SELECT 1 FROM proposal_attachments LIMIT 1").fetchone() is not None
+        if not has_images and not has_atts:
+            deleted = 0
+            deleted_att_ids = []
+            if "proposal_attachments" in tables:
+                live_att_ids = set()
+        else:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                deleted, deleted_att_ids = _purge_expired_proposal_images_conn(conn, now=cutoff)
+                if "proposal_attachments" in tables:
+                    live_att_ids = {row[0] for row in conn.execute("SELECT id FROM proposal_attachments").fetchall()}
+    if database is None:
+        staging_dir = Path(config.UPLOAD_FOLDER) / "_proposal_attachments"
+        for att_id in deleted_att_ids:
+            try:
+                (staging_dir / (att_id + ".bin")).unlink(missing_ok=True)
+            except OSError:
+                pass
+        if live_att_ids is not None and staging_dir.is_dir():
+            for entry in staging_dir.iterdir():
+                if entry.is_file() and not entry.is_symlink() and (entry.suffix != ".bin" or entry.stem not in live_att_ids):
+                    try:
+                        if (cutoff - entry.stat().st_mtime) < ORPHAN_STAGING_GRACE_SECONDS:
+                            continue
+                        entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        _flush_pending_deletions(target, config.UPLOAD_FOLDER)
+    return deleted
 
 
 @contextmanager
@@ -129,7 +227,7 @@ def _copy_database(source, destination, compact=False):
             purged = 0
             if compact:
                 with dst:
-                    purged = _purge_expired_proposal_images_conn(dst)
+                    purged, _ = _purge_expired_proposal_images_conn(dst)
             needs_vacuum = compact and (purged > 0 or dst.execute('PRAGMA freelist_count').fetchone()[0] >= 256)
     # Release the live database before rebuilding the staged snapshot.
     if needs_vacuum:
@@ -174,6 +272,10 @@ def _check_attachments(database, files, *, source_root=None, restore_root=None):
             for (image_id,) in conn.execute("SELECT id FROM chat_images"):
                 if f"_chat_images/{image_id}.jpg" not in files:
                     raise ValueError(f"备份缺少聊天图片: {image_id}")
+        if "proposal_attachments" in tables:
+            for (att_id,) in conn.execute("SELECT id FROM proposal_attachments"):
+                if f"_proposal_attachments/{att_id}.bin" not in files:
+                    raise ValueError(f"备份缺少待确认样品附件: {att_id}")
 
 
 def _protect_tree(root):
@@ -183,7 +285,7 @@ def _protect_tree(root):
             path.chmod(0o700 if path.is_dir() else 0o600)
 
 
-def _backup_files(destination, previous):
+def _backup_files(destination, previous, *, active_staged=None, skip_relpaths=()):
     current, copied = {}, []
     added = updated = 0
     root = Path(config.UPLOAD_FOLDER)
@@ -191,6 +293,10 @@ def _backup_files(destination, previous):
         for name in filenames:
             source = Path(directory) / name
             relative = source.relative_to(root).as_posix()
+            if relative.startswith("_proposal_attachments/") and active_staged is not None and relative not in active_staged:
+                continue
+            if relative in skip_relpaths:
+                continue
             stat = source.stat()
             current[relative] = {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
             if previous.get(relative) == current[relative]:
@@ -218,6 +324,8 @@ def _write_full_backup():
     with tempfile.TemporaryDirectory(prefix=".full-", dir=config.FULL_BACKUP_FOLDER) as temporary:
         database = Path(temporary, "db.sqlite")
         _copy_database(config.DATABASE_PATH, database, True)
+        active_staged = _active_proposal_attachment_relpaths(database)
+        pending_deletions = _pending_deletion_relpaths(database)
         archive = Path(temporary, name)
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
             output.write(database, "db.sqlite")
@@ -226,6 +334,10 @@ def _write_full_backup():
                 for filename in filenames:
                     source = Path(directory, filename)
                     relative = source.relative_to(root).as_posix()
+                    if relative.startswith("_proposal_attachments/") and relative not in active_staged:
+                        continue
+                    if relative in pending_deletions:
+                        continue
                     stat = source.stat()
                     files[relative] = {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
                     output.write(source, "uploads/" + relative)
@@ -265,9 +377,14 @@ def run_backup():
         if target.exists():
             raise FileExistsError(f"增量备份已存在: {timestamp}")
         with tempfile.TemporaryDirectory(prefix=".incremental-", dir=config.BACKUP_FOLDER) as temporary:
-            _copy_database(config.DATABASE_PATH, Path(temporary, "db.sqlite"), True)
-            files, copied, deleted, added, updated = _backup_files(temporary, manifest["files"])
-            _check_attachments(Path(temporary, "db.sqlite"), files)
+            snapshot_db = Path(temporary, "db.sqlite")
+            _copy_database(config.DATABASE_PATH, snapshot_db, True)
+            active_staged = _active_proposal_attachment_relpaths(snapshot_db)
+            pending_deletions = _pending_deletion_relpaths(snapshot_db)
+            files, copied, deleted, added, updated = _backup_files(
+                temporary, manifest["files"], active_staged=active_staged, skip_relpaths=pending_deletions,
+            )
+            _check_attachments(snapshot_db, files)
             info = {
                 "upload_root": Path(config.UPLOAD_FOLDER).resolve().as_posix(),
                 "sha256": {name: _sha256(Path(temporary, "files", name)) for name in copied},
@@ -432,6 +549,16 @@ def restore_backup(timestamp=None, target_upload_dir=None, target_db_path=None, 
                 if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                     raise ValueError("备份数据库完整性检查失败")
                 connection.execute("SELECT 1 FROM samples LIMIT 0")
+                with connection:
+                    _purge_expired_proposal_images_conn(connection)
+            active_staged = _active_proposal_attachment_relpaths(staged_db)
+            staged_att_dir = staged_uploads / "_proposal_attachments"
+            if staged_att_dir.is_dir():
+                for entry in staged_att_dir.iterdir():
+                    rel = f"_proposal_attachments/{entry.name}"
+                    if entry.is_file() and not entry.is_symlink() and rel not in active_staged:
+                        entry.unlink(missing_ok=True)
+            _flush_pending_deletions(staged_db, staged_uploads)
             _check_attachments(staged_db, {
                 file.relative_to(staged_uploads).as_posix()
                 for file in staged_uploads.rglob("*") if file.is_file()

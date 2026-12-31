@@ -16,6 +16,8 @@ let currentSampleId = null;   // 当前选中的样品 ID
 let selectionRequest = 0;
 let attachmentRequest = 0;
 const pendingAttachmentFlags = new Set();
+const pendingAttachmentClearedFlags = new Set();
+const userPrecheckedAttachmentFlags = new Set();
 let sampleETag = null;
 let isEditing = false;        // 是否在编辑模式
 let autoPhase = false;
@@ -1414,6 +1416,8 @@ async function selectSample(id, scrollToTop = true) {
         isNewSample = false;
         sampleETag = sampleVersion(resp);
         pendingAttachmentFlags.clear();
+        pendingAttachmentClearedFlags.clear();
+        userPrecheckedAttachmentFlags.clear();
         originalData = JSON.parse(JSON.stringify(sample));
         fillForm(sample);
         showForm(t('form.editSampleTitle'), true, scrollToTop);
@@ -1757,6 +1761,7 @@ async function saveSample() {
             currentSampleId = saved.id;
             isNewSample = false;
             pendingAttachmentFlags.clear();
+            pendingAttachmentClearedFlags.clear();
             originalData = JSON.parse(JSON.stringify(saved));
             fillForm(saved);
             showForm(t('form.editSampleTitle'), true, false);
@@ -2080,9 +2085,18 @@ function renderAttachments(sample) {
     renderOtherFiles(sample.other_files || []);
 }
 
-async function refreshAttachments(id, flag) {
+async function refreshAttachments(id, flag, clearedFlags = []) {
     const requestId = ++attachmentRequest;
-    if (flag) pendingAttachmentFlags.add(flag);
+    const addedList = Array.isArray(flag) ? flag : (flag ? [flag] : []);
+    const clearedList = Array.isArray(clearedFlags) ? clearedFlags : (clearedFlags ? [clearedFlags] : []);
+    for (const key of addedList) {
+        pendingAttachmentClearedFlags.delete(key);
+        pendingAttachmentFlags.add(key);
+    }
+    for (const key of clearedList) {
+        pendingAttachmentFlags.delete(key);
+        pendingAttachmentClearedFlags.add(key);
+    }
     const original = originalData;
     const resp = await fetch(`/api/samples/${encodeURIComponent(id)}`);
     if (!resp.ok) throw new Error(t('messages.fetchSampleFailed'));
@@ -2090,23 +2104,37 @@ async function refreshAttachments(id, flag) {
     if (requestId !== attachmentRequest || currentSampleId !== id || original !== originalData) return;
 
     const collections = ['photos', 'xrd_images', 'edx_images', 'data_files', 'other_files'];
-    // 上传只能改变对应测量标记。其他字段发生变化时保留旧版本，交由保存时提示冲突。
+    // 上传或撤销只能改变对应测量标记。其他字段发生变化时保留旧版本，交由保存时提示冲突。
     const sameRecord = !!original.status_auto === !!sample.status_auto && Object.keys(sample).every(key =>
         (key === 'is_successful' && original.status_auto && sample.status_auto) ||
         collections.includes(key) || (pendingAttachmentFlags.has(key) && sample[key] === 1) ||
+        (pendingAttachmentClearedFlags.has(key) && sample[key] === 0) ||
         JSON.stringify(original[key]) === JSON.stringify(sample[key]));
     for (const key of collections) original[key] = sample[key];
     if (sameRecord) {
         const buttons = {has_edx: toggleEDX, has_xrd: toggleXRD, has_pdf: togglePDF};
         for (const key of pendingAttachmentFlags) {
             if (sample[key] !== original[key]) {
-                buttons[key].classList.add('active');
+                if (buttons[key].classList.contains('active')) {
+                    userPrecheckedAttachmentFlags.add(key);
+                } else {
+                    buttons[key].classList.add('active');
+                }
+                original[key] = sample[key];
+            }
+        }
+        for (const key of pendingAttachmentClearedFlags) {
+            if (sample[key] !== original[key]) {
+                if (!userPrecheckedAttachmentFlags.delete(key)) {
+                    buttons[key].classList.remove('active');
+                }
                 original[key] = sample[key];
             }
         }
         sampleETag = sampleVersion(resp);
         // 另一份附件可能已入库但上传响应尚未返回，等标记齐全再清空。
         pendingAttachmentFlags.clear();
+        pendingAttachmentClearedFlags.clear();
     }
     renderAttachments(sample);
     await loadSampleList(searchInput.value);
