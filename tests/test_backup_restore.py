@@ -571,3 +571,72 @@ def test_scheduler_and_backups_purge_expired_proposal_images_without_restart(bac
     assert backup_calls == ['full', 'incremental']
     assert purged_counts == [1]
     assert rows(test_config.DATABASE_PATH, 'proposal_images') == []
+
+
+def test_pending_confirmed_and_expired_sample_attachment_proposals_backup_restore(backup_store, app, client, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'S-BK-ATT'})
+    buf = BytesIO()
+    Image.new('RGB', (16, 12), 'crimson').save(buf, 'PNG')
+    png_bytes = buf.getvalue()
+    payload = json.dumps({'sample_attachments': {
+        'sample_id': 'S-BK-ATT',
+        'items': [
+            {'key': 'p1', 'collection': 'photos'},
+            {'key': 'd1', 'collection': 'data_files'},
+        ],
+    }})
+
+    queued = app.test_client().post('/api/proposals', headers=writer, data={
+        'payload': payload,
+        'p1': (BytesIO(png_bytes), 'photo.png'),
+        'd1': (BytesIO(b'T,R\n300,2.5\n'), 'rt.dat'),
+    })
+    assert queued.status_code == 202
+    att_ids = [a['id'] for a in queued.json['attachments']]
+    inbox = client.get('/api/chat/conversations/' + queued.json['conversation_id']).json
+    token = inbox['messages'][-1]['proposal']['token']
+    expiry = inbox['messages'][-1]['proposal_expires']
+
+    # Pending staged attachments survive full + incremental backup and restore.
+    backup.run_full_backup()
+    pending_delta = Path(backup.run_backup())
+    pending_files = backup_store / 'att-pending-files'
+    pending_db = backup_store / 'att-pending.db'
+    backup.restore_backup(pending_delta.name, pending_files, pending_db)
+    assert len(rows(pending_db, 'proposal_attachments')) == 2
+    for att_id in att_ids:
+        assert (pending_files / '_proposal_attachments' / f'{att_id}.bin').is_file()
+
+    # Expired staged attachments are excluded from backups (both DB rows and .bin files).
+    real_time = backup.time.time
+    monkeypatch.setattr(backup.time, 'time', lambda: expiry + 1)
+    backup.run_full_backup()
+    exp_delta = Path(backup.run_backup())
+    exp_files = backup_store / 'att-expired-files'
+    exp_db = backup_store / 'att-expired.db'
+    backup.restore_backup(exp_delta.name, exp_files, exp_db)
+    assert rows(exp_db, 'proposal_attachments') == []
+    for att_id in att_ids:
+        assert not (exp_files / '_proposal_attachments' / f'{att_id}.bin').exists()
+
+    # Reset backup clock, confirm, and verify committed files survive backup/restore while staging is gone.
+    monkeypatch.setattr(backup.time, 'time', real_time)
+    confirmed = client.post('/api/chat/confirm', json={'token': token})
+    assert confirmed.status_code == 200
+    saved_delta = Path(backup.run_backup())
+    saved_files = backup_store / 'att-saved-files'
+    saved_db = backup_store / 'att-saved.db'
+    backup.restore_backup(saved_delta.name, saved_files, saved_db)
+    assert rows(saved_db, 'proposal_attachments') == []
+    assert not any((saved_files / '_proposal_attachments').glob('*.bin')) if (saved_files / '_proposal_attachments').exists() else True
+    monkeypatch.setattr(test_config, 'DATABASE_PATH', str(saved_db))
+    monkeypatch.setattr(test_config, 'UPLOAD_FOLDER', str(saved_files))
+    restored = models.get_sample('S-BK-ATT')
+    assert len(restored['photos']) == 1 and len(restored['data_files']) == 1
+    assert Path(restored['photos'][0]['filepath']).read_bytes() == png_bytes
+    assert Path(restored['data_files'][0]['filepath']).read_bytes() == b'T,R\n300,2.5\n'

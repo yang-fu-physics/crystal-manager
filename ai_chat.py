@@ -392,6 +392,23 @@ def prepare_note(arguments, journals, conversation_id, *, staged_images=()):
     return result
 
 
+def prepare_sample_attachments(sample_id, sample_created_at, staged_attachments, conversation_id):
+    card = dict(kind='sample_attachments', operation='attach', sample_id=sample_id)
+    attachment_meta = [
+        {k: item[k] for k in ('id', 'key', 'collection', 'filename', 'mime', 'size', 'is_image')}
+        for item in staged_attachments
+    ]
+    signed = dict(
+        **card,
+        id=uuid.uuid4().hex,
+        conversation_id=conversation_id,
+        sample_created_at=sample_created_at,
+        attachments=attachment_meta,
+    )
+    token = signer().dumps(signed)
+    return dict(**card, token=token, attachments=attachment_meta)
+
+
 def confirmed_change(token, conversation_id, *, conn=None):
     if not isinstance(token, str):
         raise BadRequest('缺少待确认方案')
@@ -405,6 +422,11 @@ def confirmed_change(token, conversation_id, *, conn=None):
         current = family_notes.get(conn, proposal['family'])
         if current['version'] != proposal['version']:
             raise Conflict('研究记录已变化，请重新生成方案')
+        return proposal, current
+    if proposal.get('kind') == 'sample_attachments':
+        current = models.get_sample(proposal['sample_id'], conn=conn)
+        if current is None or current.get('created_at') != proposal.get('sample_created_at'):
+            raise Conflict('样品不存在、已更名或已重建，请核对后重新提交附件方案')
         return proposal, current
     current = models.get_sample(proposal['sample_id'], conn=conn)
     if fingerprint(current) != proposal['version']:
@@ -433,6 +455,11 @@ def confirmed_undo(token, conversation_id, *, conn=None):
         current = family_notes.get(conn, receipt['family'])
         if current['version'] != receipt['version']:
             raise Conflict('研究记录已变化，不能撤销本次保存')
+        return receipt, current
+    if receipt.get('kind') == 'sample_attachments':
+        current = models.get_sample(receipt['sample_id'], conn=conn)
+        if current is None or current.get('created_at') != receipt.get('sample_created_at'):
+            raise Conflict('样品已删除、更名或重建，不能撤销本次附件上传')
         return receipt, current
     current = models.get_sample(receipt['sample_id'], conn=conn)
     if fingerprint(current) != receipt['version']:

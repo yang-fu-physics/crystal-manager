@@ -61,7 +61,7 @@ $$m_B = m_A \times \frac{r_B}{r_A} \times \frac{M_B}{M_A}$$
 | PUT | `/api/samples/<id>` | 更新样品（支持 `If-Match` 乐观锁校验） |
 | DELETE | `/api/samples/<id>` | 删除样品 |
 | POST | `/api/samples/reorder` | 更新样品排序 |
-| POST | `/api/proposals` | 提交待人工逐卡确认的样品或研究记录方案（仅限 `READ_WRITE_API_TOKEN`；支持 JSON，或研究记录附带 1–8 张插图的 multipart；返回 HTTP 202 `pending` + `batch_id` + `review_url`） |
+| POST | `/api/proposals` | 提交待人工逐卡确认的样品、研究记录或样品附件方案（仅限 `READ_WRITE_API_TOKEN`；支持 JSON，研究记录附带 1–8 张插图或已有样品附带 1–10 个附件的 multipart；返回 HTTP 202 `pending` + `batch_id` + `review_url`） |
 | GET, POST | `/api/samples/export?lang=zh` | 按语言导出全部样品（`GET`）或勾选样品（`POST` `sample_ids`）为 CSV（`lang=zh` 或 `lang=en`） |
 | GET, POST | `/api/samples/export_pptx?lang=zh` | 按语言导出全部样品（`GET`）或勾选样品（`POST` `sample_ids`）为 PPTX（`lang=zh` 或 `lang=en`） |
 | GET | `/api/samples/<id>/export_word?lang=zh` | 按语言导出单一样品报告为 Word（`.docx`） |
@@ -134,7 +134,7 @@ The table below covers core sample, classification, research journal, external p
 | PUT | `/api/samples/<id>` | Update sample (with `If-Match` version check) |
 | DELETE | `/api/samples/<id>` | Delete sample |
 | POST | `/api/samples/reorder` | Update sample sorting order |
-| POST | `/api/proposals` | Submit sample or journal write proposals for operator confirmation (`READ_WRITE_API_TOKEN` only; JSON, or multipart with 1–8 journal images; returns HTTP 202 `pending` + `batch_id` + `review_url`) |
+| POST | `/api/proposals` | Submit sample, journal, or sample-attachment proposals for operator confirmation (`READ_WRITE_API_TOKEN` only; JSON, or multipart with 1–8 journal images / 1–10 sample attachments; returns HTTP 202 `pending` + `batch_id` + `review_url`) |
 | GET, POST | `/api/samples/export?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to language-specific CSV (`lang=zh` or `lang=en`) |
 | GET, POST | `/api/samples/export_pptx?lang=zh` | Export all samples (`GET`) or selected samples (`POST` `sample_ids`) to a language-specific PPTX (`lang=zh` or `lang=en`) |
 | GET | `/api/samples/<id>/export_word?lang=zh` | Export sample to language-specific Word (`.docx`) |

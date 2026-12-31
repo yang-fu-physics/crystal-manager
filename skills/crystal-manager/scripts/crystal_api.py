@@ -26,6 +26,8 @@ COLLECTIONS = ("photos", "edx_images", "xrd_images", "data_files", "other_files"
 JOURNAL_IMAGE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 UPLOAD_IMAGE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MAX_JOURNAL_IMAGE_BYTES = 12 * 1024 * 1024
+MAX_SAMPLE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_SAMPLE_ATTACHMENTS = 10
 
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -228,6 +230,58 @@ def resolve_same_origin(base, target):
     return base + rel
 
 
+def _build_multipart_body(raw_json, files):
+    boundary = "crystal-" + uuid.uuid4().hex
+    boundary_bytes = boundary.encode("ascii")
+    parts = [
+        b"--" + boundary_bytes + b"\r\n"
+        b'Content-Disposition: form-data; name="payload"\r\n'
+        b"Content-Type: application/json; charset=utf-8\r\n\r\n"
+        + raw_json.encode("utf-8") + b"\r\n"
+    ]
+    for key, filename, mime, data in files:
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip()
+        if not ascii_name:
+            ascii_name = f"{key}.bin"
+        elif ascii_name.startswith("."):
+            ascii_name = f"{key}{ascii_name}"
+        if ascii_name == filename:
+            disp = f'form-data; name="{key}"; filename="{ascii_name}"'
+        else:
+            encoded = urllib.parse.quote(filename, safe="")
+            disp = f"form-data; name=\"{key}\"; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
+        parts.append(
+            b"--" + boundary_bytes + b"\r\n"
+            + f"Content-Disposition: {disp}\r\n".encode("ascii")
+            + f"Content-Type: {mime}\r\n\r\n".encode("ascii")
+            + data + b"\r\n"
+        )
+    parts.append(b"--" + boundary_bytes + b"--\r\n")
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def _read_upload_part(key, path_str, max_bytes, label):
+    path = Path(path_str).expanduser()
+    try:
+        if not path.is_file():
+            raise SystemExit(f"{label} file not found for key {key!r}.")
+        size = path.stat().st_size
+        if size == 0:
+            raise SystemExit(f"{label} file for key {key!r} is empty.")
+        if size > max_bytes:
+            raise SystemExit(f"{label} for key {key!r} exceeds the {max_bytes // (1024 * 1024)} MB per-file limit.")
+        data = path.read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"Cannot read {label.lower()} for key {key!r} ({type(exc).__name__}).") from None
+    if not data:
+        raise SystemExit(f"{label} file for key {key!r} is empty.")
+    if len(data) > max_bytes:
+        raise SystemExit(f"{label} for key {key!r} exceeds the {max_bytes // (1024 * 1024)} MB per-file limit.")
+    clean_name = re.sub(r'[\x00-\x1f\x7f"\\]', "", path.name).strip() or f"{key}.bin"
+    mime = mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
+    return (key, clean_name, mime, data)
+
+
 def encode_multipart_proposal(raw_json, image_specs):
     try:
         parsed = json.loads(raw_json)
@@ -252,46 +306,57 @@ def encode_multipart_proposal(raw_json, image_specs):
         if key in seen:
             raise SystemExit(f"Duplicate --image key: {key!r}")
         seen.add(key)
+        files.append(_read_upload_part(key, path_str, MAX_JOURNAL_IMAGE_BYTES, "Image"))
+    return _build_multipart_body(raw_json, files)
 
-        path = Path(path_str).expanduser()
-        try:
-            if not path.is_file():
-                raise SystemExit(f"Image file not found for key {key!r}.")
-            size = path.stat().st_size
-            if size > MAX_JOURNAL_IMAGE_BYTES:
-                raise SystemExit(f"Image for key {key!r} exceeds the 12 MB per-image limit.")
-            data = path.read_bytes()
-        except OSError as exc:
-            raise SystemExit(f"Cannot read image for key {key!r} ({type(exc).__name__}).") from None
-        if len(data) > MAX_JOURNAL_IMAGE_BYTES:
-            raise SystemExit(f"Image for key {key!r} exceeds the 12 MB per-image limit.")
-        clean_name = re.sub(r'[\x00-\x1f\x7f"\\]', "", path.name).strip() or f"{key}.bin"
-        mime = mimetypes.guess_type(clean_name)[0] or "application/octet-stream"
-        files.append((key, clean_name, mime, data))
 
-    boundary = "crystal-" + uuid.uuid4().hex
-    boundary_bytes = boundary.encode("ascii")
-    parts = [
-        b"--" + boundary_bytes + b"\r\n"
-        b'Content-Disposition: form-data; name="payload"\r\n'
-        b"Content-Type: application/json; charset=utf-8\r\n\r\n"
-        + raw_json.encode("utf-8") + b"\r\n"
-    ]
-    for key, filename, mime, data in files:
-        ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or f"{key}.bin"
-        if ascii_name == filename:
-            disp = f'form-data; name="{key}"; filename="{ascii_name}"'
-        else:
-            encoded = urllib.parse.quote(filename, safe="")
-            disp = f"form-data; name=\"{key}\"; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
-        parts.append(
-            b"--" + boundary_bytes + b"\r\n"
-            + f"Content-Disposition: {disp}\r\n".encode("ascii")
-            + f"Content-Type: {mime}\r\n\r\n".encode("ascii")
-            + data + b"\r\n"
-        )
-    parts.append(b"--" + boundary_bytes + b"--\r\n")
-    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+def encode_multipart_attachments(raw_json, attach_specs):
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Invalid JSON proposal: {exc}") from exc
+    if (not isinstance(parsed, dict) or set(parsed) != {"sample_attachments"}
+            or not isinstance(parsed["sample_attachments"], dict)):
+        raise SystemExit("--attach can only be used with a sample_attachments proposal.")
+    if not 1 <= len(attach_specs) <= MAX_SAMPLE_ATTACHMENTS:
+        raise SystemExit(f"Attach between 1 and {MAX_SAMPLE_ATTACHMENTS} files per sample attachment proposal.")
+
+    files = []
+    seen = set()
+    for spec in attach_specs:
+        if "=" not in spec:
+            raise SystemExit("Each --attach argument must use KEY=PATH format.")
+        key, path_str = spec.split("=", 1)
+        key = key.strip()
+        if not UPLOAD_IMAGE_KEY_RE.fullmatch(key) or key == "payload":
+            raise SystemExit(f"Invalid attachment key {key!r} (use 1-64 ASCII letters, digits, '.', '_', or '-').")
+        if key in seen:
+            raise SystemExit(f"Duplicate --attach key: {key!r}")
+        seen.add(key)
+        files.append(_read_upload_part(key, path_str, MAX_SAMPLE_ATTACHMENT_BYTES, "Attachment"))
+    return _build_multipart_body(raw_json, files)
+
+
+def encode_sample_attachment_command(sample_id, attach_specs):
+    sample_id = sample_id.strip()
+    if not sample_id:
+        raise SystemExit("Sample ID cannot be empty.")
+    if not 1 <= len(attach_specs) <= MAX_SAMPLE_ATTACHMENTS:
+        raise SystemExit(f"Attach between 1 and {MAX_SAMPLE_ATTACHMENTS} files per request.")
+    items = []
+    files = []
+    for idx, spec in enumerate(attach_specs, start=1):
+        if "=" not in spec:
+            raise SystemExit("Each --attach argument must use COLLECTION=PATH format (e.g. photos=./sample.jpg).")
+        collection, path_str = spec.split("=", 1)
+        collection = collection.strip()
+        if collection not in COLLECTIONS:
+            raise SystemExit(f"Invalid collection {collection!r} (choose from {', '.join(COLLECTIONS)}).")
+        key = f"file{idx}"
+        items.append({"key": key, "collection": collection})
+        files.append(_read_upload_part(key, path_str, MAX_SAMPLE_ATTACHMENT_BYTES, "Attachment"))
+    raw_json = json.dumps({"sample_attachments": {"sample_id": sample_id, "items": items}}, ensure_ascii=False)
+    return _build_multipart_body(raw_json, files)
 
 
 def http_call(url, token, method="GET", body=None, content_type=None, timeout=30, out_file=None, force=False):
@@ -411,6 +476,26 @@ def build_parser():
         metavar="KEY=PATH",
         help="Attach a standalone journal image (1-8 static PNG/JPEG/WebP, <=12 MB each) matching upload://KEY in family_note.new_text",
     )
+    p_prop.add_argument(
+        "--attach",
+        action="append",
+        default=[],
+        metavar="KEY=PATH",
+        help="Attach a sample file (1-10 files, <=25 MB each) matching items[].key in a sample_attachments proposal",
+    )
+
+    p_att = sub.add_parser(
+        "propose-attachments",
+        help="Queue 1-10 attachment uploads for an existing saved sample (POST /api/proposals multipart)",
+    )
+    p_att.add_argument("sample_id", help="Exact existing sample ID")
+    p_att.add_argument(
+        "--attach",
+        action="append",
+        required=True,
+        metavar="COLLECTION=PATH",
+        help="Attachment to upload: COLLECTION in {photos,edx_images,xrd_images,data_files,other_files}",
+    )
 
     return parser
 
@@ -492,8 +577,23 @@ def main():
         http_call(target_url, token, timeout=args.timeout, out_file=args.out, force=args.force)
         return
 
+    if args.command == "propose-attachments":
+        token, _ = require_token("write")
+        body, content_type = encode_sample_attachment_command(args.sample_id, args.attach)
+        http_call(
+            f"{base}/api/proposals",
+            token,
+            method="POST",
+            body=body,
+            content_type=content_type,
+            timeout=args.timeout,
+        )
+        return
+
     if args.command == "propose":
         token, _ = require_token("write")
+        if args.image and args.attach:
+            raise SystemExit("Cannot combine --image and --attach in the same proposal.")
         if args.stdin:
             raw = read_utf8_stdin()
         else:
@@ -505,6 +605,17 @@ def main():
                 raise SystemExit(f"Cannot read proposal file ({type(exc).__name__}).") from None
         if args.image:
             body, content_type = encode_multipart_proposal(raw, args.image)
+            http_call(
+                f"{base}/api/proposals",
+                token,
+                method="POST",
+                body=body,
+                content_type=content_type,
+                timeout=args.timeout,
+            )
+            return
+        if args.attach:
+            body, content_type = encode_multipart_attachments(raw, args.attach)
             http_call(
                 f"{base}/api/proposals",
                 token,

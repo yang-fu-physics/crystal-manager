@@ -21,14 +21,20 @@ const chatCopy = {
         welcome: '可以上传或粘贴图片，解读已保存的照片、EDX 或 XRD 图片，检索、比较样品，并批量新建或修改制度、时间和比例。每次最多 10 个编号，每个样品分别核对、确认及撤销。',
         examples: ['列出最近的样品', '解读当前样品的 EDX 图片', '将 CG-001、CG-002 的烧制耗时改为 72 小时'],
         user: '你', assistant: '助手', thinking: '正在读取样品并生成回复…', saving: '正在保存已确认的变更…',
-        create: '待确认：新建样品 ', update: '待确认：修改样品 ', before: '修改前', after: '修改后',
+        create: '待确认：新建样品 ', update: '待确认：修改样品 ', attachSample: '待确认：上传样品附件 · ',
+        before: '修改前', after: '修改后',
         proposalImages: '待上传插图', savedImages: '已保存插图', discardedImages: '未保存插图',
+        proposalAttachments: '待上传附件', savedAttachments: '已保存附件', discardedAttachments: '未保存附件',
+        attachmentCollections: {photos: '实物照片', xrd_images: 'XRD', edx_images: 'EDX', data_files: '数据文件', other_files: '其他文件'},
         confirm: '确认保存', cancel: '取消', pending: '尚未保存 · 方案 30 分钟内有效',
         cancelled: '已取消，未保存。', replaced: '已由后续消息替代，未保存。',
         saved: '已保存，30 分钟内可撤销。样品列表已刷新，当前表单草稿保留。重新点击样品可查看已保存数据。',
+        attachmentsSaved: '附件已保存到样品，30 分钟内可撤销。',
         undo: '撤销本次保存', confirmUndo: '确认撤销', keep: '保留变更', undoing: '正在撤销本次保存…',
         undoCreate: '撤销将删除刚新建的样品，请确认：', undoUpdate: '撤销将恢复本次保存前的样品内容，请确认：',
+        undoAttach: '撤销将删除本次上传到该样品的全部附件，请确认：',
         undone: '已撤销本次保存，样品列表已刷新。当前表单内容保留，请重新选择样品查看；已删除样品的表单转为未保存草稿。',
+        attachmentsUndone: '已撤销本次附件上传，对应附件已从样品移除。',
         undoUncertain: '撤销状态未确认，请重新读取样品核对。',
         uncertain: '保存状态未确认，请重新读取样品核对后再操作。', failed: '请求失败，请重试。',
         incomplete: '回复连接提前结束，请重试。',
@@ -57,14 +63,20 @@ const chatCopy = {
         welcome: 'Upload or paste images, interpret saved photos, EDX or XRD images, find and compare samples, and create or update records in batches of up to 10 IDs. Review, confirm and undo each sample separately.',
         examples: ['List recent samples', 'Interpret this sample’s saved EDX images', 'Change sintering duration to 72 hours for CG-001 and CG-002'],
         user: 'You', assistant: 'Assistant', thinking: 'Reading samples and preparing a reply…', saving: 'Saving your confirmed changes…',
-        create: 'Confirm new sample: ', update: 'Confirm sample update: ', before: 'Before', after: 'After',
+        create: 'Confirm new sample: ', update: 'Confirm sample update: ', attachSample: 'Confirm sample attachments: ',
+        before: 'Before', after: 'After',
         proposalImages: 'Proposed images', savedImages: 'Saved images', discardedImages: 'Unsaved images',
+        proposalAttachments: 'Proposed attachments', savedAttachments: 'Saved attachments', discardedAttachments: 'Unsaved attachments',
+        attachmentCollections: {photos: 'Photos', xrd_images: 'XRD', edx_images: 'EDX', data_files: 'Data files', other_files: 'Other files'},
         confirm: 'Confirm save', cancel: 'Cancel', pending: 'Not saved · Proposal expires in 30 minutes',
         cancelled: 'Cancelled. Nothing saved.', replaced: 'Superseded by your next message. Nothing saved.',
         saved: 'Saved. Undo is available for 30 minutes. The sample list was refreshed; your form draft was preserved. Select the sample again to view saved data.',
+        attachmentsSaved: 'Attachments saved to the sample. Undo is available for 30 minutes.',
         undo: 'Undo this save', confirmUndo: 'Confirm undo', keep: 'Keep changes', undoing: 'Undoing this save…',
         undoCreate: 'Undo will delete the sample just created. Please confirm: ', undoUpdate: 'Undo will restore the sample to its state before this save. Please confirm: ',
+        undoAttach: 'Undo will remove all attachments added in this batch. Please confirm: ',
         undone: 'Save undone. The list was refreshed and your form content was preserved. Select the sample again to view saved data; a deleted sample’s form becomes an unsaved draft.',
+        attachmentsUndone: 'Attachment upload undone. Added files were removed from the sample.',
         undoUncertain: 'Undo status is unknown. Read the sample again to check.',
         uncertain: 'Save status is unknown. Read the sample again before making further changes.', failed: 'Request failed. Please retry.',
         incomplete: 'The reply connection ended early. Please retry.',
@@ -473,7 +485,16 @@ async function updateChatProposal(message, state, data) {
     Object.assign(message, {
         state, can_confirm: false, can_undo: state === 'saved', outcome: data.todo_msg,
     });
-    if (state === 'saved') message.undo_token = data.undo_token;
+    if (state === 'saved') {
+        message.undo_token = data.undo_token;
+        if (Array.isArray(data.attachments) && Array.isArray(message.proposal?.attachments)) {
+            const byId = new Map(data.attachments.map(item => [item.id, item]));
+            message.proposal.attachments.forEach(item => {
+                const savedItem = byId.get(item.id);
+                if (savedItem && savedItem.attachment_id != null) item.attachment_id = savedItem.attachment_id;
+            });
+        }
+    }
     const scrollTop = chatMessages.scrollTop;
     if (concurrentReviewChange) {
         // Another tab/session modified the review queue; drop stale local expiry timers
@@ -550,6 +571,71 @@ function chatProposalImages(message) {
     section.append(gallery);
     return section;
 }
+const PROPOSAL_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp']);
+function chatProposalAttachments(message) {
+    const items = message.proposal?.attachments;
+    if (!items?.length) return null;
+    const isPendingActive = message.state === 'pending' && message.can_confirm;
+    const isSaved = message.state === 'saved';
+    const headingKey = isPendingActive ? 'proposalAttachments' : (isSaved ? 'savedAttachments' : 'discardedAttachments');
+    const colLabels = chatText('attachmentCollections') || {};
+    const section = chatElement('div', 'ai-proposal-images');
+    section.append(chatElement('div', 'ai-chat-diff-label', `${chatText(headingKey)} (${items.length})`));
+    const gallery = chatElement('div', 'ai-chat-message-images ai-proposal-attachment-list');
+    items.forEach(att => {
+        const colLabel = colLabels[att.collection] || att.collection;
+        const meta = [colLabel, formatChatBytes(att.size)].filter(Boolean).join(' · ');
+        if (isPendingActive) {
+            const inlineImage = att.is_image && PROPOSAL_INLINE_IMAGE_MIMES.has(att.mime);
+            const url = '/api/chat/proposal-attachments/' + encodeURIComponent(att.id) + (inlineImage ? '' : '?download=1');
+            if (inlineImage) {
+                const link = chatElement('a', 'ai-chat-image ai-proposal-image');
+                link.href = url;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                const thumbnail = document.createElement('img');
+                thumbnail.src = url;
+                thumbnail.alt = att.filename;
+                thumbnail.loading = 'lazy';
+                link.append(thumbnail, chatElement('span', '', att.filename), chatElement('small', '', meta));
+                gallery.append(link);
+            } else {
+                const link = chatElement('a', 'ai-proposal-attachment-file');
+                link.href = url;
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.append(
+                    chatElement('span', 'ai-proposal-attachment-badge', colLabel),
+                    chatElement('span', 'ai-proposal-attachment-name', att.filename),
+                    chatElement('small', '', formatChatBytes(att.size)),
+                );
+                gallery.append(link);
+            }
+        } else if (isSaved && att.attachment_id != null) {
+            const url = `/api/samples/${encodeURIComponent(message.proposal.sample_id)}/attachments/${encodeURIComponent(att.collection)}/${encodeURIComponent(att.attachment_id)}`;
+            const link = chatElement('a', 'ai-proposal-attachment-file');
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.append(
+                chatElement('span', 'ai-proposal-attachment-badge', colLabel),
+                chatElement('span', 'ai-proposal-attachment-name', att.filename),
+                chatElement('small', '', formatChatBytes(att.size)),
+            );
+            gallery.append(link);
+        } else {
+            const item = chatElement('div', 'ai-proposal-attachment-file ai-proposal-image-discarded');
+            item.append(
+                chatElement('span', 'ai-proposal-attachment-badge', colLabel),
+                chatElement('span', 'ai-proposal-attachment-name', att.filename),
+                chatElement('small', '', formatChatBytes(att.size)),
+            );
+            gallery.append(item);
+        }
+    });
+    section.append(gallery);
+    return section;
+}
 function markChatProposalExpired(message) {
     if (message.state !== 'pending' || !message.can_confirm) return false;
     message.can_confirm = false;
@@ -597,15 +683,20 @@ function chatProposalCard(message) {
     const card = chatElement('section', 'ai-chat-proposal');
     card.dataset.messageId = message.id;
     const note = proposal.kind === 'family_note';
+    const sampleAttachments = proposal.kind === 'sample_attachments';
     if (note) {
         card.append(chatElement('h3', '', t('journal.' + proposal.operation) + ' · ' + proposal.family),
             lineDiff(proposal.diff));
         const gallery = chatProposalImages(message);
         if (gallery) card.append(gallery);
+    } else if (sampleAttachments) {
+        card.append(chatElement('h3', '', chatText('attachSample') + proposal.sample_id));
+        const gallery = chatProposalAttachments(message);
+        if (gallery) card.append(gallery);
     } else {
         card.append(chatElement('h3', '', chatText(proposal.operation) + proposal.sample_id));
     }
-    if (!note) proposal.diff.forEach(change => {
+    if (!note && !sampleAttachments) proposal.diff.forEach(change => {
         const diff = chatElement('div', 'ai-chat-diff');
         diff.append(chatElement('h4', '', chatFields[change.field][currentLang === 'zh' ? 0 : 1]),
             chatElement('div', 'ai-chat-diff-label', chatText('before')),
@@ -632,8 +723,12 @@ function chatProposalCard(message) {
         cancelled: 'cancelled', superseded: 'replaced', undone: 'undone',
         confirming: 'processing', undoing: 'processing', failed: 'failed',
     };
-    const messageText = key => note && ['saved', 'undone', 'uncertain', 'undoUncertain'].includes(key)
-        ? t('journal.card.' + key) : chatText(key);
+    const messageText = key => {
+        if (note && ['saved', 'undone', 'uncertain', 'undoUncertain'].includes(key)) return t('journal.card.' + key);
+        if (sampleAttachments && key === 'saved') return chatText('attachmentsSaved');
+        if (sampleAttachments && key === 'undone') return chatText('attachmentsUndone');
+        return chatText(key);
+    };
     const outcome = chatElement('p', 'ai-chat-outcome', messageText(labels[message.state]) +
         (message.outcome ? '\n' + message.outcome : ''));
     actions.append(confirm, cancel, undo, keep);
@@ -664,7 +759,9 @@ function chatProposalCard(message) {
             });
             await updateChatProposal(message, 'saved', data);
             if (note) journal.updated(data.note);
-            else await loadSampleList(searchInput.value, true);
+            else if (sampleAttachments && currentSampleId === proposal.sample_id && typeof refreshAttachments === 'function') {
+                await refreshAttachments(proposal.sample_id, data.flags_set || []);
+            } else await loadSampleList(searchInput.value, true);
         } catch (error) {
             outcome.textContent = messageText('uncertain') + '\n' + error.message;
         } finally { setChatBusy(false); }
@@ -683,7 +780,8 @@ function chatProposalCard(message) {
             keep.hidden = false;
             undo.textContent = chatText('confirmUndo');
             outcome.textContent = note ? t('journal.undo', proposal.family) :
-                chatText(proposal.operation === 'create' ? 'undoCreate' : 'undoUpdate') + proposal.sample_id;
+                (sampleAttachments ? chatText('undoAttach') :
+                    chatText(proposal.operation === 'create' ? 'undoCreate' : 'undoUpdate')) + proposal.sample_id;
             return;
         }
         if (note && !journal.allowAI(proposal.family)) return;
@@ -705,7 +803,9 @@ function chatProposalCard(message) {
             }
             await updateChatProposal(message, 'undone', data);
             if (note) journal.updated(data.note);
-            else await loadSampleList(searchInput.value, true);
+            else if (sampleAttachments && currentSampleId === proposal.sample_id && typeof refreshAttachments === 'function') {
+                await refreshAttachments(proposal.sample_id, [], data.flags_cleared || []);
+            } else await loadSampleList(searchInput.value, true);
         } catch (error) {
             outcome.textContent = messageText('undoUncertain') + '\n' + error.message;
         } finally { setChatBusy(false); }

@@ -171,6 +171,18 @@ has_pdf INTEGER DEFAULT 0,
         );
         CREATE INDEX IF NOT EXISTS proposal_images_message ON proposal_images(message_id);
 
+        CREATE TABLE IF NOT EXISTS proposal_attachments (
+            id TEXT PRIMARY KEY,
+            message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+            sample_id TEXT NOT NULL,
+            collection TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            is_image INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS proposal_attachments_message ON proposal_attachments(message_id);
+
     """)
 
     # Dynamic migration for other_files (backwards compatibility)
@@ -280,8 +292,22 @@ has_pdf INTEGER DEFAULT 0,
         ).rowcount
         if deleted and cursor.execute('PRAGMA auto_vacuum').fetchone()[0] == 2:
             cursor.execute('PRAGMA incremental_vacuum').fetchall()
+    if cursor.execute('SELECT 1 FROM proposal_attachments LIMIT 1').fetchone() is not None:
+        cursor.execute(
+            """DELETE FROM proposal_attachments WHERE EXISTS (
+                   SELECT 1 FROM chat_messages m
+                   WHERE m.id = proposal_attachments.message_id
+                     AND (m.state <> 'pending' OR m.proposal_expires IS NULL OR m.proposal_expires <= ?))""",
+            (time.time(),),
+        )
+    live_staged_ids = {row[0] for row in cursor.execute('SELECT id FROM proposal_attachments').fetchall()}
     conn.commit()
     conn.close()
+    staging_dir = Path(config.UPLOAD_FOLDER) / '_proposal_attachments'
+    if staging_dir.is_dir():
+        for entry in staging_dir.iterdir():
+            if entry.is_file() and not entry.is_symlink() and (entry.suffix != '.bin' or entry.stem not in live_staged_ids):
+                entry.unlink(missing_ok=True)
 
 
 def get_sample_subfolder(sample_id: str, subtype: str) -> str:
@@ -589,19 +615,14 @@ def delete_sample(sample_id, expected_sample=None, *, conn=None):
 # 附件操作
 # ============================================================
 
-def add_photo(sample_id, filename, filepath):
+def add_photo(sample_id, filename, filepath, *, conn=None):
     now = config.get_local_now().isoformat()
-    conn = get_db()
-    try:
+    with transaction(conn) as conn:
         cursor = conn.execute(
             "INSERT INTO photos (sample_id, filename, filepath, uploaded_at) VALUES (?, ?, ?, ?)",
             (sample_id, filename, filepath, now)
         )
-        photo_id = cursor.lastrowid
-        conn.commit()
-    finally:
-        conn.close()
-    return photo_id
+        return cursor.lastrowid
 
 
 def delete_photo(photo_id):
@@ -622,20 +643,16 @@ def delete_photo(photo_id):
         conn.close()
 
 
-def add_edx_image(sample_id, filename, filepath):
+def add_edx_image(sample_id, filename, filepath, *, conn=None):
     now = config.get_local_now().isoformat()
-    conn = get_db()
-    try:
+    with transaction(conn) as conn:
         cursor = conn.execute(
             "INSERT INTO edx_images (sample_id, filename, filepath, uploaded_at) VALUES (?, ?, ?, ?)",
             (sample_id, filename, filepath, now)
         )
         edx_id = cursor.lastrowid
         conn.execute("UPDATE samples SET has_edx=1 WHERE id=?", (sample_id,))
-        conn.commit()
-    finally:
-        conn.close()
-    return edx_id
+        return edx_id
 
 
 def update_edx_recognized_data(edx_id, data):
@@ -668,20 +685,16 @@ def delete_edx_image(edx_id):
         conn.close()
 
 
-def add_xrd_image(sample_id, filename, filepath):
+def add_xrd_image(sample_id, filename, filepath, *, conn=None):
     now = config.get_local_now().isoformat()
-    conn = get_db()
-    try:
+    with transaction(conn) as conn:
         cursor = conn.execute(
             "INSERT INTO xrd_images (sample_id, filename, filepath, uploaded_at) VALUES (?, ?, ?, ?)",
             (sample_id, filename, filepath, now)
         )
         xrd_id = cursor.lastrowid
         conn.execute("UPDATE samples SET has_xrd=1 WHERE id=?", (sample_id,))
-        conn.commit()
-    finally:
-        conn.close()
-    return xrd_id
+        return xrd_id
 
 
 def delete_xrd_image(xrd_id):
@@ -702,19 +715,14 @@ def delete_xrd_image(xrd_id):
         conn.close()
 
 
-def add_data_file(sample_id, filename, filepath):
+def add_data_file(sample_id, filename, filepath, *, conn=None):
     now = config.get_local_now().isoformat()
-    conn = get_db()
-    try:
+    with transaction(conn) as conn:
         cursor = conn.execute(
             "INSERT INTO data_files (sample_id, filename, filepath, uploaded_at) VALUES (?, ?, ?, ?)",
             (sample_id, filename, filepath, now)
         )
-        file_id = cursor.lastrowid
-        conn.commit()
-    finally:
-        conn.close()
-    return file_id
+        return cursor.lastrowid
 
 
 def delete_data_file(file_id):
@@ -729,10 +737,9 @@ def delete_data_file(file_id):
         conn.close()
 
 
-def add_other_file(sample_id, filename, filepath):
+def add_other_file(sample_id, filename, filepath, *, conn=None):
     now = config.get_local_now().isoformat()
-    conn = get_db()
-    try:
+    with transaction(conn) as conn:
         cursor = conn.execute(
             "INSERT INTO other_files (sample_id, filename, filepath, uploaded_at) VALUES (?, ?, ?, ?)",
             (sample_id, filename, filepath, now)
@@ -740,10 +747,7 @@ def add_other_file(sample_id, filename, filepath):
         file_id = cursor.lastrowid
         if filename.lower().endswith('.pdf'):
             conn.execute("UPDATE samples SET has_pdf=1 WHERE id=?", (sample_id,))
-        conn.commit()
-    finally:
-        conn.close()
-    return file_id
+        return file_id
 
 
 def delete_other_file(file_id):

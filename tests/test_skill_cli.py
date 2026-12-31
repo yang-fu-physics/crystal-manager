@@ -162,3 +162,53 @@ def test_cli_download_journal_image_command_and_mutual_exclusion(tmp_path, monke
         with pytest.raises(SystemExit):
             cli.main()
         assert not calls
+
+
+def test_cli_propose_attachments_roundtrip_and_validation(app, client, tmp_path, monkeypatch):
+    cli = _load_cli()
+    monkeypatch.setattr(test_config, 'READ_ONLY_API_TOKEN', 'reader', raising=False)
+    monkeypatch.setattr(test_config, 'READ_WRITE_API_TOKEN', 'writer', raising=False)
+    writer = {'Authorization': 'Bearer writer'}
+    models.create_sample({'id': 'DEMO-ATT', 'family': 'FeSe'})
+
+    photo = tmp_path / '晶体.png'
+    dat = tmp_path / 'ppms.dat'
+    empty = tmp_path / 'empty.dat'
+    Image.new('RGB', (16, 12), 'navy').save(photo, 'PNG')
+    dat.write_bytes(b'T,R\n300,1.0\n')
+    empty.write_bytes(b'')
+
+    # High-level propose-attachments encoder -> server 202 -> confirm -> reader downloads exact bytes.
+    body, ctype = cli.encode_sample_attachment_command('DEMO-ATT', [f'photos={photo}', f'data_files={dat}'])
+    res = app.test_client().post('/api/proposals', headers=writer, data=body, content_type=ctype)
+    assert res.status_code == 202
+    assert [a['collection'] for a in res.json['attachments']] == ['photos', 'data_files']
+    assert [a['filename'] for a in res.json['attachments']] == ['晶体.png', 'ppms.dat']
+
+    # Low-level propose --file ... --attach KEY=PATH encoder -> server 202.
+    raw = json.dumps({'sample_attachments': {'sample_id': 'DEMO-ATT', 'items': [{'key': 'd1', 'collection': 'data_files'}]}})
+    body2, ctype2 = cli.encode_multipart_attachments(raw, [f'd1={dat}'])
+    res2 = app.test_client().post('/api/proposals', headers=writer, data=body2, content_type=ctype2)
+    assert res2.status_code == 202
+
+    # Confirm first batch and verify reader download.
+    inbox = client.get('/api/chat/conversations/' + res.json['conversation_id']).json
+    first_card = next(m for m in inbox['messages'] if m.get('proposal') and len(m['proposal'].get('attachments') or []) == 2)
+    conf = client.post('/api/chat/confirm', json={'token': first_card['proposal']['token']})
+    assert conf.status_code == 200
+    dl = app.test_client().get(conf.json['attachments'][1]['download_url'], headers={'Authorization': 'Bearer reader'})
+    assert dl.status_code == 200 and dl.data == b'T,R\n300,1.0\n'
+
+    # Validation rejections.
+    for bad_specs in (
+        [],
+        ['missing_equals'],
+        [f'unknown_col={dat}'],
+        [f'data_files={empty}'],
+        [f'data_files={tmp_path / "nope.dat"}'],
+        [f'data_files={dat}'] * 11,
+    ):
+        with pytest.raises(SystemExit):
+            cli.encode_sample_attachment_command('DEMO-ATT', bad_specs)
+    with pytest.raises(SystemExit):
+        cli.encode_multipart_attachments(json.dumps({'operations': []}), [f'd1={dat}'])

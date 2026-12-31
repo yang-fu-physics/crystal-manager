@@ -74,6 +74,13 @@
 .ai-proposal-image small { color: var(--text-muted); font-size: 10px; }
 .ai-proposal-image-id { color: var(--text-muted); font-size: 9.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.25; }
 .ai-proposal-image-discarded { width: auto; max-width: 100%; padding: 6px 8px; border: 1px dashed var(--border-color); border-radius: 6px; background: var(--bg-input); }
+.ai-proposal-attachment-list { align-items: stretch; }
+.ai-proposal-attachment-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 9px; border: 1px solid var(--border-color); border-radius: 8px; background: white; color: var(--text-primary); font-size: 12px; text-decoration: none; }
+.ai-proposal-attachment-file:hover { border-color: var(--accent); }
+.ai-proposal-attachment-file.ai-proposal-image-discarded:hover { border-color: var(--border-color); }
+.ai-proposal-attachment-badge { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; background: #f2f0ff; color: #5b4bc4; font-size: 11px; font-weight: 600; }
+.ai-proposal-attachment-name { overflow-wrap: anywhere; }
+.ai-proposal-attachment-file small { flex-shrink: 0; color: var(--text-muted); font-size: 11px; }
 .ai-chat-pending-image { position: relative; padding-right: 6px; }
 .ai-chat-image-remove { position: absolute; top: 0; right: 0; width: 24px; height: 24px; border: 1px solid var(--border-color); border-radius: 50%; background: white; color: var(--text-primary); font-size: 18px; cursor: pointer; }
 .ai-chat-image-remove:disabled { cursor: default; opacity: .55; }
